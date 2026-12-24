@@ -61,6 +61,7 @@ import {
 } from "./crawler/probe";
 import type { UrlProbeResult } from "./crawler/probe";
 import { redactUrlCredentials, truncateUrl } from "./crawler/utils";
+import { enqueueObjectDetection } from "./inference/objectDetection";
 
 // Re-exported for the adhoc crawl CLI (scripts/crawlAdhoc.ts).
 export { crawlPage } from "./crawler/crawlPage";
@@ -390,6 +391,7 @@ async function enqueuePostCrawlJobs(
       },
       enqueueOpts,
     );
+    await enqueueObjectDetection(bookmarkId, enqueueOpts);
   }
 
   // Update the search index

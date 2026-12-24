@@ -2,6 +2,7 @@ import type { Tiktoken } from "js-tiktoken";
 
 import type { ZTagStyle } from "./types/users";
 import {
+  constructObjectDetectionPrompt,
   constructSummaryPrompt,
   constructTextTaggingPrompt,
   constructVideoSummaryPrompt,
@@ -107,4 +108,19 @@ export async function buildVideoSummaryPrompt(
   const truncatedContent =
     available === 0 ? "" : await truncateContent(content, available);
   return constructVideoSummaryPrompt(lang, customPrompts, truncatedContent);
+}
+
+export async function buildObjectDetectionPrompt(
+  lang: string,
+  content: string,
+  contextLength: number,
+  hasImage: boolean,
+): Promise<string> {
+  content = preprocessContent(content);
+  const promptTemplate = constructObjectDetectionPrompt(lang, "", hasImage);
+  const promptSize = await calculateNumTokens(promptTemplate);
+  const available = Math.max(0, contextLength - promptSize);
+  const truncatedContent =
+    available === 0 ? "" : await truncateContent(content, available);
+  return constructObjectDetectionPrompt(lang, truncatedContent, hasImage);
 }

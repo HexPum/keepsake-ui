@@ -20,6 +20,7 @@ import {
 } from "@karakeep/shared/search";
 import { stripSummaryMarkers } from "@karakeep/shared/summaryMarkers";
 import { Bookmark } from "@karakeep/trpc/models/bookmarks";
+import { getObjectSearchText } from "@karakeep/trpc/models/frames.repo";
 
 export class SearchIndexingWorker {
   static async build() {
@@ -87,6 +88,8 @@ async function runIndex(
     return;
   }
 
+  const objectText = await getObjectSearchText(db, bookmark.id);
+
   const document: BookmarkSearchDocument = {
     id: bookmark.id,
     userId: bookmark.userId,
@@ -112,6 +115,13 @@ async function runIndex(
         }
       : {}),
     ...(bookmark.text ? { content: bookmark.text.text } : {}),
+    ...(objectText
+      ? {
+          metadata: [bookmark.asset?.metadata, objectText]
+            .filter(Boolean)
+            .join("\n"),
+        }
+      : {}),
     note: bookmark.note,
     // Strip caption/transcript source markers (see summaryMarkers.ts) so
     // they don't pollute match quality on a video bookmark's search text.

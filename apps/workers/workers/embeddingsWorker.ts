@@ -25,6 +25,7 @@ import {
   getVectorStoreClient,
 } from "@karakeep/shared/vectorStore";
 import { Bookmark } from "@karakeep/trpc/models/bookmarks";
+import { getObjectSearchText } from "@karakeep/trpc/models/frames.repo";
 
 const MAX_EMBEDDING_CONTENT_EXCERPT_LENGTH = 3000;
 const MAX_EMBEDDING_METADATA_LENGTH = 800;
@@ -272,6 +273,11 @@ async function buildEmbeddingText(
   // fork's internal UI markup for a video summary.
   appendProfileField(parts, "Summary", stripSummaryMarkers(bookmark.summary));
   appendProfileField(parts, "Note", bookmark.note);
+  appendProfileField(
+    parts,
+    "Object",
+    await getObjectSearchText(db, bookmark.id),
+  );
 
   let rawContent: string | null = null;
 
