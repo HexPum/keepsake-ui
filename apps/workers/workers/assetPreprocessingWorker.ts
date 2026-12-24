@@ -35,6 +35,8 @@ import {
   getQueueClient,
 } from "@karakeep/shared/queueing";
 
+import { enqueueObjectDetection } from "./inference/objectDetection";
+
 export class AssetPreprocessingWorker {
   static async build() {
     logger.info("Starting asset preprocessing worker ...");
@@ -500,6 +502,9 @@ async function run(req: DequeuedJob<AssetPreprocessingRequest>) {
       },
       enqueueOpts,
     );
+    if (bookmark.asset.assetType === "image") {
+      await enqueueObjectDetection(bookmarkId, enqueueOpts);
+    }
 
     // Update the search index
     await triggerSearchReindex(bookmarkId, enqueueOpts);

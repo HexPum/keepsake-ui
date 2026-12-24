@@ -16,6 +16,11 @@ import { InferenceClientFactory } from "@karakeep/shared/inference";
 import logger from "@karakeep/shared/logger";
 import { DequeuedJob, getQueueClient } from "@karakeep/shared/queueing";
 
+import {
+  markObjectDetectionStatus,
+  markObjectDetectionUnavailable,
+  runObjectDetection,
+} from "./objectDetection";
 import { runSummarization } from "./summarize";
 import { runTagging } from "./tagging";
 
@@ -42,6 +47,11 @@ async function attemptMarkStatus(
   }
   try {
     const request = zOpenAIRequestSchema.parse(jobData);
+    // Object detection has its own table: it never touches the File's row.
+    if (request.type === "object") {
+      await markObjectDetectionStatus(request.bookmarkId, status);
+      return;
+    }
     await db
       .update(bookmarks)
       .set({
@@ -114,6 +124,12 @@ async function runOpenAI(
     logger.debug(
       `[inference][${jobId}] No inference client configured, nothing to do now`,
     );
+    const request = zOpenAIRequestSchema.safeParse(job.data);
+    if (request.success && request.data.type === "object") {
+      // Leaves a `failure` behind, which the "skipped" in onComplete does not
+      // overwrite, so that a later library scan picks the File up again.
+      await markObjectDetectionUnavailable(request.data.bookmarkId);
+    }
     return "skipped";
   }
 
@@ -142,6 +158,8 @@ async function runOpenAI(
       return await runSummarization(bookmarkId, job, inferenceClient);
     case "tag":
       return await runTagging(bookmarkId, job, inferenceClient);
+    case "object":
+      return await runObjectDetection(bookmarkId, job, inferenceClient);
     default:
       throw new Error(`Unknown inference type: ${request.data.type}`);
   }
