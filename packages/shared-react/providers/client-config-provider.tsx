@@ -16,6 +16,7 @@ export const DEFAULT_CLIENT_CONFIG: ZClientConfig = {
     inferredTagLang: "english",
     enableAutoTagging: false,
     enableAutoSummarization: false,
+    enableObjectDetection: false,
   },
   chat: {
     enabled: false,

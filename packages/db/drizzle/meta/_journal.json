@@ -666,6 +666,13 @@
       "when": 1786747688555,
       "tag": "0094_add_link_transcript",
       "breakpoints": true
+    },
+    {
+      "idx": 95,
+      "version": "6",
+      "when": 1798154791615,
+      "tag": "0095_add_frames",
+      "breakpoints": true
     }
   ]
 }

@@ -37,7 +37,7 @@ way of looking at the same Files, not a separate collection.
    says that page is a shop page for the object. The model never invents a URL.
 8. Notification Inbox lists, for non-archived Files: Physical Objects with no
    Representative Image, Physical Objects with no Shop URL, and links whose
-   crawl failed. Entries disappear once fixed, and can be dismissed.
+   crawl failed or answered with a non-2xx status (as in Broken Links). Entries disappear once fixed, and can be dismissed.
 9. Files that existed before the feature are covered by an explicit
    "Scan library" action, never by an automatic mass job.
 10. Text Files are never classified automatically, but can be marked by hand.
@@ -104,7 +104,10 @@ the `highlights` split. All rules are enforced **in SQL before pagination**.
   - `shopUrl` uses `zBookmarkUrlSchema` (http/https only)
   - the asset must belong to the caller **and** be attached to this File **and** have an `image/*` content type, else BAD_REQUEST
   - marking a link or image File as an object with no profile enqueues an `object` job
-- `stats()` to `{total, unscanned, pending}`
+- `stats()` to `{frames, total, unscanned, pending}`: `frames` is what Frames shows,
+  the rest counts own non-archived link and image Files
+- supplying a new image for an object also enqueues an `object` job, so that its
+  profile exists
 - `scanLibrary()` to `{enqueued}`: own non-archived link/image Files with no row or `failure`; inserts `pending` rows; low priority; idempotent while pending. When object detection is unavailable: PRECONDITION_FAILED, and no rows are written.
 
 `notices`
@@ -128,6 +131,10 @@ search text, triggers a reindex. `recrawlBookmark` clears that File's
 - Strict zod response schema; parse with `parseJsonFromLLMResponse`. Page content
   is untrusted input: delimit it in the prompt. `detectedShopUrl` is only ever the
   File's own URL, set from a boolean `isShopPage`.
+- `imageShowsObject` judges the automatic image only: a run that looked at a chosen
+  image leaves it alone.
+- With the feature off or no provider, the job creates no row and turns an
+  existing `pending` row into `failure`, so that a later scan picks it up.
 - Upsert must not touch `override`, `shopUrl` or `representativeImageAssetId`.
 - `attemptMarkStatus` handles `object` on `physicalObjects.status` and must never
   touch tagging or summarisation status. `skipped` does not erase an old verdict.

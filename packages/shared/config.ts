@@ -126,6 +126,7 @@ const allEnv = z.object({
     .default("structured"),
   INFERENCE_ENABLE_AUTO_TAGGING: stringBool("true"),
   INFERENCE_ENABLE_AUTO_SUMMARIZATION: stringBool("false"),
+  INFERENCE_ENABLE_OBJECT_DETECTION: stringBool("true"),
   OCR_CACHE_DIR: z.string().optional(),
   OCR_LANGS: z
     .string()
@@ -455,6 +456,7 @@ const serverConfigSchema = allEnv.transform((val, ctx) => {
           : val.INFERENCE_OUTPUT_SCHEMA,
       enableAutoTagging: val.INFERENCE_ENABLE_AUTO_TAGGING,
       enableAutoSummarization: val.INFERENCE_ENABLE_AUTO_SUMMARIZATION,
+      enableObjectDetection: val.INFERENCE_ENABLE_OBJECT_DETECTION,
     },
     chat: {
       enabled: val.CHAT_ENABLED,
@@ -712,6 +714,7 @@ export const clientConfig = {
     inferredTagLang: serverConfig.inference.inferredTagLang,
     enableAutoTagging: serverConfig.inference.enableAutoTagging,
     enableAutoSummarization: serverConfig.inference.enableAutoSummarization,
+    enableObjectDetection: serverConfig.inference.enableObjectDetection,
   },
   chat: {
     enabled: serverConfig.chat.enabled,

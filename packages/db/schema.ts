@@ -17,6 +17,7 @@ import type { ZApiKeyScope } from "@karakeep/shared/types/apiKeys";
 import { API_KEY_FULL_ACCESS_SCOPE } from "@karakeep/shared/types/apiKeys";
 import { BookmarkTypes } from "@karakeep/shared/types/bookmarks";
 import type { ZReaderViewReason } from "@karakeep/shared/types/bookmarks";
+import type { ZObjectProfile } from "@karakeep/shared/types/frames";
 
 function createdAtField(colName = "createdAt") {
   return integer(colName, { mode: "timestamp" })
@@ -426,6 +427,60 @@ export const highlights = sqliteTable(
   (tb) => [
     index("highlights_bookmarkId_idx").on(tb.bookmarkId),
     index("highlights_userId_idx").on(tb.userId),
+  ],
+);
+
+// Kept apart from `bookmarks` so that upstream tables stay untouched.
+export const physicalObjects = sqliteTable(
+  "physicalObjects",
+  {
+    bookmarkId: text("bookmarkId")
+      .notNull()
+      .primaryKey()
+      .references(() => bookmarks.id, { onDelete: "cascade" }),
+    userId: text("userId")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    status: text("status", {
+      enum: ["pending", "success", "failure", "skipped"],
+    })
+      .notNull()
+      .default("pending"),
+    // The model's verdict and the person's. The person's always wins, so the
+    // effective verdict is COALESCE(override, detected, false).
+    detected: integer("detected", { mode: "boolean" }),
+    override: integer("override", { mode: "boolean" }),
+    imageShowsObject: integer("imageShowsObject", { mode: "boolean" }),
+    profile: text("profile", { mode: "json" }).$type<ZObjectProfile>(),
+    representativeImageAssetId: text("representativeImageAssetId").references(
+      () => assets.id,
+      { onDelete: "set null" },
+    ),
+    detectedShopUrl: text("detectedShopUrl"),
+    shopUrl: text("shopUrl"),
+    createdAt: createdAtField(),
+    modifiedAt: modifiedAtField(),
+  },
+  (tb) => [index("physicalObjects_userId_idx").on(tb.userId)],
+);
+
+export const dismissedNotices = sqliteTable(
+  "dismissedNotices",
+  {
+    userId: text("userId")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    bookmarkId: text("bookmarkId")
+      .notNull()
+      .references(() => bookmarks.id, { onDelete: "cascade" }),
+    kind: text("kind", {
+      enum: ["missing_image", "missing_shop_url", "failed_crawl"],
+    }).notNull(),
+    createdAt: createdAtField(),
+  },
+  (tb) => [
+    primaryKey({ columns: [tb.bookmarkId, tb.kind] }),
+    index("dismissedNotices_userId_idx").on(tb.userId),
   ],
 );
 
@@ -1117,6 +1172,38 @@ export const bookmarkRelations = relations(bookmarks, ({ many, one }) => ({
   rssFeeds: many(rssFeedImportsTable),
   importSessionBookmarks: many(importSessionBookmarks),
 }));
+
+export const physicalObjectRelations = relations(
+  physicalObjects,
+  ({ one }) => ({
+    user: one(users, {
+      fields: [physicalObjects.userId],
+      references: [users.id],
+    }),
+    bookmark: one(bookmarks, {
+      fields: [physicalObjects.bookmarkId],
+      references: [bookmarks.id],
+    }),
+    representativeImage: one(assets, {
+      fields: [physicalObjects.representativeImageAssetId],
+      references: [assets.id],
+    }),
+  }),
+);
+
+export const dismissedNoticeRelations = relations(
+  dismissedNotices,
+  ({ one }) => ({
+    user: one(users, {
+      fields: [dismissedNotices.userId],
+      references: [users.id],
+    }),
+    bookmark: one(bookmarks, {
+      fields: [dismissedNotices.bookmarkId],
+      references: [bookmarks.id],
+    }),
+  }),
+);
 
 export const assetRelations = relations(assets, ({ one }) => ({
   bookmark: one(bookmarks, {

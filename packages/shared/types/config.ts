@@ -24,6 +24,7 @@ export const zClientConfigSchema = z.object({
     inferredTagLang: z.string(),
     enableAutoTagging: z.boolean(),
     enableAutoSummarization: z.boolean(),
+    enableObjectDetection: z.boolean(),
   }),
   chat: z.object({
     enabled: z.boolean(),

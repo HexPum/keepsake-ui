@@ -119,7 +119,7 @@ export function buildCrawlIdempotencyKey(payload: ZCrawlLinkRequest): string {
 // Inference Worker
 export const zOpenAIRequestSchema = z.object({
   bookmarkId: z.string(),
-  type: z.enum(["summarize", "tag"]).default("tag"),
+  type: z.enum(["summarize", "tag", "object"]).default("tag"),
   // Precomputed embedding so tagging can find similar bookmarks via
   // search({vector}) without waiting for the vector to be indexed. Only set on
   // the embed -> tag path.

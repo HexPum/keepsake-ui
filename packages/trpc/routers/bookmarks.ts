@@ -90,6 +90,7 @@ import { getBookmarkIdsFromMatcher } from "../lib/search";
 import { reciprocalRankFusion } from "../lib/searchRanking";
 import { Asset } from "../models/assets";
 import { BareBookmark, Bookmark } from "../models/bookmarks";
+import { NoticesRepo } from "../models/notices.repo";
 import { WebhooksService } from "../models/webhooks.service";
 
 const bookmarksProcedure = createScopedAuthedProcedure("bookmarks");
@@ -852,6 +853,11 @@ export const bookmarksAppRouter = router({
         archiveFullPage: input.archiveFullPage,
         storePdf: input.storePdf,
       };
+      // So that a failure of this new attempt is reported again.
+      await new NoticesRepo(ctx.db).clearDismissal(
+        input.bookmarkId,
+        "failed_crawl",
+      );
       await LowPriorityCrawlerQueue.enqueue(payload, {
         groupId: ctx.user.id,
         priority: QueuePriority.Low,
