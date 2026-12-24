@@ -151,7 +151,7 @@ Only the sidebar toggle is wired in the prototype. All of these need building.
 
 | Trigger | Behaviour |
 | --- | --- |
-| Sidebar collapse / expand icon | Toggles between the 153px sidebar and the 58px rail. **Persist** the choice (localStorage or user prefs) so it survives reload. |
+| Sidebar collapse / expand icon | Toggles between the 153px sidebar and the 58px rail. **Persist** the choice (localStorage or user prefs) so it survives reload. Persisted in `localStorage` under `k-dense-sidebar-collapsed`; the stored state is applied without animating on first paint. |
 | Row click | Opens the item detail. Prototype 1c shows the intended detail read-out: original URL + saved date, large AI title (25px/600/-0.025em), the original page title shown small for reference, a `SUMMARY` block at 14px/1.65, a `KEY POINTS` list with `—` marks in `--accent`, and the tag row with a dashed `+ tag` affordance. |
 | Star glyph | Toggles favourite; optimistic update, revert on failure. |
 | Overflow glyph | Menu: open original, archive, edit tags, delete, re-summarise. |
@@ -242,6 +242,18 @@ between title and summary — worth reproducing as a user preference:
 | card title weight | 650 | 600 | 550 |
 | card title size | 17px | 16px | 14.5px |
 
+This fork also adds a **Font** axis — not from the prototype, but switchable
+alongside reading-emphasis the same way:
+
+| | Plex Sans (default) | Inter | Serif | System |
+| --- | --- | --- | --- | --- |
+| UI face | IBM Plex Sans | Inter | Source Serif 4 | OS default sans stack |
+| Feel | current default | neutral, widely-used UI sans | book-like reading face | zero-download, platform-native |
+
+All four apply to the whole UI, not just reading content. The mono face stays
+fixed at **IBM Plex Mono** regardless of this choice — it's only ever used
+for structural labels/timestamps, not prose.
+
 ### Spacing
 4 / 5 / 6 / 8 / 9 / 10 / 12 / 14 / 16 / 18 / 22 px. Rows `14px 18px`; header
 `15px 22px 12px`; sidebar `14px 10px`.
@@ -253,6 +265,30 @@ between title and summary — worth reproducing as a user preference:
 ### Elevation
 None inside the UI. Surfaces are separated by borders and background steps only — keep
 it that way; shadows would break the flat, minimal read.
+
+### Motion
+The prototype only specifies motion in prose ("hover on a row: add a background lift");
+these are the concrete numbers that implements it, plus what's still open.
+
+- **Hover / active state (implemented).** `150ms ease` on `background-color`, `color`,
+  `border-color`, `opacity` only — no `transform`, no shadow, consistent with the
+  zero-elevation rule above. Applied once, globally, to every link/button/`[role=button]`
+  in `.k-dense` (`dense-theme.css`), including portaled dropdowns and dialogs, rather than
+  per-component — covers row hover, nav rows, icon buttons, tag chips, and theme swatches
+  without needing `transition-colors` remembered on each one added later.
+- **Sidebar collapse/expand (implemented).** One `<aside>` (`DenseSidebar.tsx`) holds two
+  always-mounted, absolutely-positioned panels — the 153px expanded tree and the 58px
+  icon rail — and only the container's own `width` animates, `153px ↔ 58px` over `180ms`
+  with `cubic-bezier(0.23, 1, 0.32, 1)`. The panels themselves crossfade on top of that:
+  the outgoing one fades out over 90ms, the incoming one fades in over 120ms starting
+  60ms in, so the two are never both legible at once and the fade lands right as the
+  width transition finishes. It's a CSS *transition*, not keyframes, specifically so a
+  rapid re-toggle retargets from the sidebar's current width instead of restarting from
+  the other end. No `transform` and no shadow are involved, consistent with the
+  zero-elevation rule above. With reduced motion requested, the width transition drops to
+  instant (0ms) and the opacity crossfade collapses to a single 100ms linear fade.
+- **Row → detail view (unspecified).** The prototype doesn't wire this transition at all;
+  no target has been decided yet.
 
 ---
 

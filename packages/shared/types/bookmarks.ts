@@ -289,13 +289,12 @@ export const DEFAULT_NUM_BOOKMARKS_PER_PAGE = 20;
 export const MAX_NUM_BOOKMARKS_PER_PAGE = 100;
 
 export const zGetBookmarksRequestSchema = z.object({
-  ids: z.array(z.string()).optional(),
   archived: z.boolean().optional(),
   favourited: z.boolean().optional(),
   tagId: z.string().optional(),
   listId: z.string().optional(),
   rssFeedId: z.string().optional(),
-  limit: z.number().max(MAX_NUM_BOOKMARKS_PER_PAGE).optional(),
+  limit: z.number().int().min(1).max(MAX_NUM_BOOKMARKS_PER_PAGE).optional(),
   cursor: zCursorV2.nullish(),
   // TODO: This was done for backward comptability. At this point, all clients should be settings this to true.
   // The value is currently not being used, but keeping it so that client can still set it to true for older
@@ -303,12 +302,22 @@ export const zGetBookmarksRequestSchema = z.object({
   useCursorV2: z.boolean().optional(),
   sortOrder: zSortOrder.exclude(["relevance"]).optional().default("desc"),
   includeContent: z.boolean().optional().default(false),
+  // Opt-in: when true, the response also includes totalCount and
+  // unsummarisedCount for the filtered collection (not just the loaded
+  // page). Deliberately NOT `.optional().default(false)` — this schema's
+  // inferred type is used as a prop type (`ZGetBookmarksRequest`) elsewhere,
+  // and a defaulted field becomes required there. Treat `undefined` as
+  // `false` at every call site instead.
+  includeCounts: z.boolean().optional(),
 });
 export type ZGetBookmarksRequest = z.infer<typeof zGetBookmarksRequestSchema>;
 
 export const zGetBookmarksResponseSchema = z.object({
   bookmarks: z.array(zBookmarkSchema),
   nextCursor: zCursorV2.nullable(),
+  // Present iff the request set includeCounts: true.
+  totalCount: z.number().optional(),
+  unsummarisedCount: z.number().optional(),
 });
 export type ZGetBookmarksResponse = z.infer<typeof zGetBookmarksResponseSchema>;
 
@@ -365,7 +374,7 @@ export const zBookmarkSearchMode = z.enum(["fts", "semantic", "hybrid"]);
 export type ZBookmarkSearchMode = z.infer<typeof zBookmarkSearchMode>;
 export const zSearchBookmarksRequestSchema = z.object({
   text: z.string(),
-  limit: z.number().max(MAX_NUM_BOOKMARKS_PER_PAGE).optional(),
+  limit: z.number().int().min(1).max(MAX_NUM_BOOKMARKS_PER_PAGE).optional(),
   cursor: zSearchBookmarksCursor.nullish(),
   sortOrder: zSortOrder.optional().default("relevance"),
   searchMode: zBookmarkSearchMode.optional().default("fts"),

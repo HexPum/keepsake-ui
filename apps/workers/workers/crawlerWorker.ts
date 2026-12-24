@@ -5,7 +5,7 @@
 // per-bookmark crawl flow (crawlAndParse.ts).
 import { and, eq } from "drizzle-orm";
 import { bookmarkCrawlLatencyHistogram, workerStatsCounter } from "metrics";
-import { getBookmarkDomain, selectRunProxies } from "network";
+import { getBookmarkDomain, getProxyAgent, selectRunProxies } from "network";
 import { withWorkerTracing, withWorkerEventLog } from "workerTracing";
 import { getBookmarkDetails } from "workerUtils";
 
@@ -49,6 +49,11 @@ import {
   crawlAndParseUrl,
   handleAsAssetBookmark,
 } from "./crawler/crawlAndParse";
+import {
+  extractTranscript,
+  isLikelyVideoUrl,
+  isUselessVideoTitle,
+} from "./crawler/transcript";
 import {
   getContentTypeAndMetadata,
   loadStoredProbeMetadata,
@@ -259,6 +264,89 @@ async function checkDomainRateLimit(url: string, jobId: string): Promise<void> {
 }
 
 /**
+ * Pulls the spoken content out of a linked video and stores it on the link.
+ *
+ * Runs inline in the crawl rather than as its own queued job, because the
+ * summarisation job is enqueued moments later and needs the transcript to
+ * already be there. Doing it asynchronously would mean either summarising the
+ * empty page first and re-summarising afterwards — the user watching a wrong
+ * summary get replaced — or a completion handshake between two queues for
+ * what is, for a subtitle track, a couple of seconds of work.
+ *
+ * Only touches URLs on known video hosts, and never throws: no failure to find
+ * a transcript should be able to fail the crawl.
+ */
+async function storeVideoTranscript(
+  bookmarkId: string,
+  url: string,
+  runProxy: ReturnType<typeof selectRunProxies>,
+  job: DequeuedJob<ZCrawlLinkRequest>,
+): Promise<void> {
+  const jobId = job.id;
+  if (!serverConfig.crawler.videoTranscript || !isLikelyVideoUrl(url)) {
+    return;
+  }
+
+  const proxy = getProxyAgent(url, runProxy);
+  const { transcript, metadata } = await extractTranscript({
+    url,
+    proxy: proxy?.proxy.toString(),
+    signal: job.abortSignal,
+    jobId,
+  });
+
+  if (!transcript && !metadata) return;
+
+  const update: Partial<typeof bookmarkLinks.$inferInsert> = {};
+
+  if (transcript) {
+    update.transcript = transcript.text;
+    update.transcriptSource = transcript.source;
+  }
+
+  if (metadata) {
+    // Only fill what the crawl could not. The page's own metadata wins when it
+    // says anything real, because it's what the rest of the pipeline already
+    // agreed on; these fields exist to cover the case where it says nothing.
+    // (A title the *user* set lives on `bookmarks.title` and takes precedence
+    // over this column everywhere it's displayed, so it is never at risk.)
+    const existing = await db.query.bookmarkLinks.findFirst({
+      where: eq(bookmarkLinks.id, bookmarkId),
+      columns: { title: true, description: true, author: true },
+    });
+
+    if (metadata.title && isUselessVideoTitle(existing?.title)) {
+      update.title = metadata.title;
+    }
+    if (metadata.author && !existing?.author?.trim()) {
+      update.author = metadata.author;
+    }
+    // The description is replaced rather than merely filled: on a video page
+    // the crawler's value is the *site's* boilerplate, identical for every
+    // video and in whatever locale the crawl happened to get, where yt-dlp's
+    // is the description the uploader actually wrote.
+    if (metadata.description) {
+      update.description = metadata.description;
+    }
+  }
+
+  if (Object.keys(update).length === 0) return;
+
+  await db
+    .update(bookmarkLinks)
+    .set(update)
+    .where(eq(bookmarkLinks.id, bookmarkId));
+
+  logger.info(
+    `[Crawler][${jobId}] Stored video metadata for "${url}"${
+      transcript
+        ? ` with a ${transcript.text.length} char transcript (${transcript.source})`
+        : " (no transcript available)"
+    }.`,
+  );
+}
+
+/**
  * Enqueues the follow-up work after a successful webpage crawl: inference
  * (tagging/summarization/embeddings), search reindexing, video download, and
  * the "crawled" webhook.
@@ -346,6 +434,11 @@ async function runCrawler(
   }
 
   const { bookmarkId, archiveFullPage, storePdf } = request.data;
+  // Add the bookmark id before any database or network work so failed and
+  // aborted crawler events remain discoverable by bookmark id.
+  addLogFields<"crawlerWorker.run">({
+    "bookmark.id": bookmarkId,
+  });
   const {
     url,
     userId,
@@ -366,6 +459,7 @@ async function runCrawler(
   const runProxy = selectRunProxies();
 
   addLogFields<"crawlerWorker.run">({
+    "user.id": userId,
     "crawler.url": url,
     "crawler.domain": getBookmarkDomain(url),
     "crawler.proxy": redactUrlCredentials(
@@ -468,6 +562,9 @@ async function runCrawler(
       runProxy,
       probeMetadataPromise,
     });
+
+    // Before the inference jobs are queued, so summarisation sees it.
+    await storeVideoTranscript(bookmarkId, url, runProxy, job);
 
     await enqueuePostCrawlJobs(job, bookmarkId, userId, url);
 

@@ -81,6 +81,7 @@
     "edit_tags": "Edit Tags",
     "edit_notes": "Edit Notes",
     "add_to_list": "Add to List",
+    "select": "Select",
     "select_all": "Select All",
     "unselect_all": "Unselect All",
     "copy_link": "Copy Link",
@@ -874,10 +875,10 @@
     },
     "leave_list": {
       "title": "Leave List",
-      "confirm_message": "Are you sure you want to leave {{icon}} {{name}}?",
+      "confirm_message": "Are you sure you want to leave {{name}}?",
       "warning": "You will no longer be able to view or access bookmarks in this list. The list owner can add you back if needed.",
       "action": "Leave List",
-      "success": "You have left \"{{icon}} {{name}}\""
+      "success": "You have left \"{{name}}\""
     },
     "summary_list_one": "{{count}} list",
     "summary_list_other": "{{count}} lists",
@@ -965,6 +966,9 @@
     "feeds": "Feeds",
     "no_suggestions": "No suggestions",
     "mode_label": "Search mode",
+    "search_bookmarks": "Search bookmarks",
+    "meaning_hint": "Describe what you remember. Use || before an idea to search by meaning; add another || idea to broaden the results. Filters such as tag:design still work.",
+    "keyword_hint": "Search saved words, titles, tags, or sources. Search by meaning becomes available when semantic search is configured.",
     "mode_label_description": "Choose how Karakeep finds matching bookmarks.",
     "mode_keyword": "Keyword",
     "mode_keyword_description": "Match exact words in titles, content, URLs, and notes. Almost instant.",

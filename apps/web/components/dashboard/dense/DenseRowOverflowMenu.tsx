@@ -3,16 +3,19 @@
 import { useState } from "react";
 import DeleteBookmarkConfirmationDialog from "@/components/dashboard/bookmarks/DeleteBookmarkConfirmationDialog";
 import { EditBookmarkDialog } from "@/components/dashboard/bookmarks/EditBookmarkDialog";
+import { DenseManageListsDialog } from "@/components/dashboard/dense/lists/DenseManageListsDialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { useClientConfig } from "@/lib/clientConfig";
 import {
   Archive,
   ArchiveRestore,
   ExternalLink,
+  ListPlus,
   MoreHorizontal,
   Sparkles,
   Tag,
@@ -30,9 +33,22 @@ import { BookmarkTypes, ZBookmark } from "@karakeep/shared/types/bookmarks";
  * The row's overflow (⋯) menu: open original, archive, edit tags, delete,
  * re-summarise — per the design spec.
  */
-export function DenseRowOverflowMenu({ bookmark }: { bookmark: ZBookmark }) {
+export function DenseRowOverflowMenu({
+  bookmark,
+  className,
+}: {
+  bookmark: ZBookmark;
+  /** Overrides the trigger's default classes. Default is `text-current`
+   *  (inherits an ambient colour from a row's own dimming) — the detail
+   *  view has no such ambient dimming, so it passes its own ACTION_ICON
+   *  classes to match its Favourite/Archive siblings exactly instead of
+   *  rendering unintentionally brighter than them. */
+  className?: string;
+}) {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
+  const [listsOpen, setListsOpen] = useState(false);
+  const demoMode = !!useClientConfig().demoMode;
 
   const onError = () => toast.error("Something went wrong");
 
@@ -58,13 +74,21 @@ export function DenseRowOverflowMenu({ bookmark }: { bookmark: ZBookmark }) {
         open={deleteOpen}
         setOpen={setDeleteOpen}
       />
+      <DenseManageListsDialog
+        bookmarkId={bookmark.id}
+        open={listsOpen}
+        onOpenChange={setListsOpen}
+      />
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <button
             type="button"
             aria-label="More actions"
             onClick={(e) => e.stopPropagation()}
-            className="hover:text-k-fg-muted flex items-center justify-center text-current"
+            className={
+              className ??
+              "hover:text-k-fg-muted flex items-center justify-center text-current"
+            }
           >
             <MoreHorizontal size={15} strokeWidth={1.75} />
           </button>
@@ -100,6 +124,13 @@ export function DenseRowOverflowMenu({ bookmark }: { bookmark: ZBookmark }) {
           <DropdownMenuItem onClick={() => setEditOpen(true)}>
             <Tag className="mr-2 size-4" />
             Edit tags
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            disabled={demoMode}
+            onClick={() => setListsOpen(true)}
+          >
+            <ListPlus className="mr-2 size-4" />
+            Add to list
           </DropdownMenuItem>
           <DropdownMenuItem
             disabled={isResummarising}

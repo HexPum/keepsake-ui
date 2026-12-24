@@ -873,10 +873,10 @@
     },
     "leave_list": {
       "title": "Liste verlassen",
-      "confirm_message": "Bist du sicher, dass du {{icon}} {{name}} verlassen möchtest?",
+      "confirm_message": "Bist du sicher, dass du {{name}} verlassen möchtest?",
       "warning": "Du kannst keine Lesezeichen in dieser Liste mehr sehen oder darauf zugreifen. Der Listeninhaber kann dich bei Bedarf wieder hinzufügen.",
       "action": "Liste verlassen",
-      "success": "Du hast \"{{icon}} {{name}}\" verlassen"
+      "success": "Du hast \"{{name}}\" verlassen"
     },
     "invitations": {
       "pending": "Ausstehende Einladungen",
@@ -1098,6 +1098,9 @@
     "is_from_source": "Quelle ist",
     "is_not_from_source": "Quelle ist nicht",
     "mode_label": "Suchmodus",
+    "search_bookmarks": "Lesezeichen durchsuchen",
+    "meaning_hint": "Beschreiben Sie, woran Sie sich erinnern. Mit || vor einer Idee suchen Sie nach Bedeutung; ein weiteres || Idee erweitert die Ergebnisse. Filter wie tag:design funktionieren weiterhin.",
+    "keyword_hint": "Suchen Sie nach gespeicherten Wörtern, Titeln, Tags oder Quellen. Die Suche nach Bedeutung ist verfügbar, sobald die semantische Suche eingerichtet ist.",
     "mode_label_description": "Wählen Sie aus, wie Karakeep passende Lesezeichen findet.",
     "mode_keyword": "Stichwort",
     "mode_keyword_description": "Exakte Wörter in Titeln, Inhalten, URLs und Notizen abgleichen. Nahezu sofort.",

@@ -9,6 +9,20 @@ const stringBool = (defaultValue: string) =>
     .refine((s) => s === "true" || s === "false")
     .transform((s) => s === "true");
 
+/**
+ * `NO_COLOR` follows the https://no-color.org convention, not this codebase's
+ * strict true/false wording: the variable means "disable colour" whenever it
+ * is present and non-empty, whatever its value. Tooling, CI images and
+ * terminals routinely export `NO_COLOR=1`, which `stringBool` rejects — and
+ * because the whole schema is parsed at import time, that turned an everyday
+ * environment variable into a hard startup failure for the web app (and the
+ * workers) with an opaque ZodError.
+ */
+const noColorBool = z
+  .string()
+  .optional()
+  .transform((s) => s !== undefined && s !== "");
+
 const optionalStringBool = () =>
   z
     .string()
@@ -105,7 +119,7 @@ const allEnv = z.object({
   EMBEDDING_JOB_TIMEOUT_SEC: z.coerce.number().default(60),
   INFERENCE_CONTEXT_LENGTH: z.coerce.number().default(2048),
   INFERENCE_MAX_OUTPUT_TOKENS: z.coerce.number().default(2048),
-  INFERENCE_USE_MAX_COMPLETION_TOKENS: stringBool("false"),
+  INFERENCE_USE_MAX_COMPLETION_TOKENS: optionalStringBool(),
   INFERENCE_SUPPORTS_STRUCTURED_OUTPUT: optionalStringBool(),
   INFERENCE_OUTPUT_SCHEMA: z
     .enum(["structured", "json", "plain"])
@@ -148,6 +162,79 @@ const allEnv = z.object({
     .string()
     .prefault("")
     .transform((t) => t.split("%%").filter((a) => a)),
+
+  // Authentication for sites that serve nothing to logged-out clients.
+  // Instagram is the motivating case: it answers an anonymous request with an
+  // empty media response, so a Reel yields neither a transcript nor audio to
+  // transcribe until yt-dlp can present a session.
+  //
+  // A session cookie is a credential — it grants whatever the account can do,
+  // and is not scoped to reading. Mount the file read-only, keep it 0600, and
+  // use a disposable account made for this purpose — never a personal one.
+  // Platforms rate-limit and action-block accounts they associate with
+  // automated fetching, up to and including a suspension warning on the
+  // account whose cookies are used; this has happened in practice at
+  // ordinary crawl volumes, not just under heavy abuse.
+  CRAWLER_YTDLP_COOKIES_FILE: z.string().optional(),
+  // Alternative to the file: read cookies straight out of a local browser
+  // profile, e.g. "firefox" or "chrome:Default". Needs the browser's profile
+  // directory readable by the worker, so it's mostly useful for bare-metal
+  // installs rather than containers.
+  CRAWLER_YTDLP_COOKIES_FROM_BROWSER: z.string().optional(),
+
+  // Video transcripts. Independent of CRAWLER_VIDEO_DOWNLOAD: fetching a
+  // subtitle track costs a few KB and a couple of seconds, where downloading
+  // the video costs tens of MB and minutes, so wanting the text is not at all
+  // the same as wanting the file.
+  CRAWLER_VIDEO_TRANSCRIPT: stringBool("true"),
+  CRAWLER_VIDEO_TRANSCRIPT_TIMEOUT_SEC: z.coerce.number().default(60),
+  // Subtitle languages to try, in order, first match wins. Deliberately a
+  // short ordered list rather than yt-dlp's glob syntax: `--sub-langs "en.*"`
+  // expands to every regional and translated variant (en-orig, en-en,
+  // en-de-DE, ...) and yt-dlp fetches them all, which trips YouTube's rate
+  // limiter into HTTP 429 within a handful of bookmarks.
+  CRAWLER_VIDEO_TRANSCRIPT_LANGS: z
+    .string()
+    .prefault("en,en-US,en-GB,de,de-DE")
+    .transform((t) =>
+      t
+        .split(",")
+        .map((l) => l.trim())
+        .filter((l) => l),
+    ),
+  // Cap on how much transcript text is kept. Long videos otherwise blow past
+  // the inference context window, and the summariser gets a truncated prompt
+  // with no idea it was truncated.
+  CRAWLER_VIDEO_TRANSCRIPT_MAX_CHARS: z.coerce.number().default(40000),
+
+  // Speech recognition fallback, for video that has no subtitle track at all —
+  // which is most short-form content (Reels, TikTok). Off unless a model is
+  // configured, since it needs both binaries present and is far slower than
+  // fetching captions.
+  CRAWLER_ASR_ENABLED: stringBool("false"),
+  // whisper.cpp (a compiled binary + a .bin model file you provide) is the
+  // original backend. faster-whisper (CTranslate2, pip-installed, model
+  // names auto-downloaded on first use) measured ~3-4x faster on CPU in
+  // testing and needs no binary compilation, at the cost of a Python
+  // dependency instead of a C++ one — pick whichever is already available.
+  CRAWLER_ASR_BACKEND: z
+    .enum(["whispercpp", "faster-whisper"])
+    .default("whispercpp"),
+  CRAWLER_ASR_BINARY: z.string().default("whisper-cli"),
+  // Only used for the faster-whisper backend. Left as "python3" — the plain
+  // interpreter on PATH — by default; point it at a venv's python if
+  // faster-whisper shouldn't be installed system-wide.
+  CRAWLER_ASR_PYTHON_BINARY: z.string().default("python3"),
+  // whisper.cpp: a path to a .bin model file. faster-whisper: a model name
+  // (e.g. "small", "base.en") that gets downloaded and cached on first use —
+  // there's no file to point at ahead of time.
+  CRAWLER_ASR_MODEL: z.string().optional(),
+  CRAWLER_ASR_LANGUAGE: z.string().default("auto"),
+  CRAWLER_ASR_TIMEOUT_SEC: z.coerce.number().default(15 * 60),
+  // Refuse to transcribe very long audio: whisper.cpp on CPU runs at roughly
+  // real-time, so an hour-long video would occupy the worker for an hour.
+  CRAWLER_ASR_MAX_DURATION_SEC: z.coerce.number().default(20 * 60),
+
   CRAWLER_MONOLITH_TIMEOUT_SEC: z.coerce.number().default(5),
   CRAWLER_MONOLITH_ARGS: z
     .string()
@@ -161,7 +248,7 @@ const allEnv = z.object({
   CRAWLER_DOMAIN_RATE_LIMIT_MAX_REQUESTS: z.coerce.number().min(1).optional(),
   CRAWLER_PREFLIGHT_USER_AGENT: z.string().optional(),
   LOG_LEVEL: z.string().default("debug"),
-  NO_COLOR: stringBool("false"),
+  NO_COLOR: noColorBool,
   DEMO_MODE: stringBool("false"),
   DEMO_MODE_EMAIL: z.string().optional(),
   DEMO_MODE_PASSWORD: z.string().optional(),
@@ -350,7 +437,16 @@ const serverConfigSchema = allEnv.transform((val, ctx) => {
       inferredTagLang: val.INFERENCE_LANG,
       contextLength: val.INFERENCE_CONTEXT_LENGTH,
       maxOutputTokens: val.INFERENCE_MAX_OUTPUT_TOKENS,
-      useMaxCompletionTokens: val.INFERENCE_USE_MAX_COMPLETION_TOKENS,
+      // The new default model (5.6 series) requires this being set to true.
+      // So if someone explicitly sets it to false, we'll respect that. If
+      // someone using the default openai based configuration, we'll default
+      // to true.
+      useMaxCompletionTokens:
+        val.INFERENCE_USE_MAX_COMPLETION_TOKENS !== undefined
+          ? val.INFERENCE_USE_MAX_COMPLETION_TOKENS
+          : !val.OLLAMA_BASE_URL && !val.OPENAI_BASE_URL && !!val.OPENAI_API_KEY
+            ? true
+            : false,
       outputSchema:
         val.INFERENCE_SUPPORTS_STRUCTURED_OUTPUT !== undefined
           ? val.INFERENCE_SUPPORTS_STRUCTURED_OUTPUT
@@ -405,6 +501,20 @@ const serverConfigSchema = allEnv.transform((val, ctx) => {
       enableAdblocker: val.CRAWLER_ENABLE_ADBLOCKER,
       enableAutoconsent: val.CRAWLER_ENABLE_AUTOCONSENT,
       ytDlpArguments: val.CRAWLER_YTDLP_ARGS,
+      ytDlpCookiesFile: val.CRAWLER_YTDLP_COOKIES_FILE,
+      ytDlpCookiesFromBrowser: val.CRAWLER_YTDLP_COOKIES_FROM_BROWSER,
+      videoTranscript: val.CRAWLER_VIDEO_TRANSCRIPT,
+      videoTranscriptTimeoutSec: val.CRAWLER_VIDEO_TRANSCRIPT_TIMEOUT_SEC,
+      videoTranscriptLangs: val.CRAWLER_VIDEO_TRANSCRIPT_LANGS,
+      videoTranscriptMaxChars: val.CRAWLER_VIDEO_TRANSCRIPT_MAX_CHARS,
+      asrEnabled: val.CRAWLER_ASR_ENABLED,
+      asrBackend: val.CRAWLER_ASR_BACKEND,
+      asrBinary: val.CRAWLER_ASR_BINARY,
+      asrPythonBinary: val.CRAWLER_ASR_PYTHON_BINARY,
+      asrModel: val.CRAWLER_ASR_MODEL,
+      asrLanguage: val.CRAWLER_ASR_LANGUAGE,
+      asrTimeoutSec: val.CRAWLER_ASR_TIMEOUT_SEC,
+      asrMaxDurationSec: val.CRAWLER_ASR_MAX_DURATION_SEC,
       monolithTimeoutSec: val.CRAWLER_MONOLITH_TIMEOUT_SEC,
       monolithArguments: val.CRAWLER_MONOLITH_ARGS,
       parserMemLimitMb: val.CRAWLER_PARSER_MEM_LIMIT_MB,

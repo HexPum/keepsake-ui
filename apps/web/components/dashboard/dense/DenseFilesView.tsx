@@ -1,8 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -12,7 +10,13 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { formatRelativeSince } from "@/lib/dense/format";
-import { ACCENTS, READING_EMPHASES, SURFACE_TONES } from "@/lib/dense/theme";
+import { resolveHeaderCounts } from "@/lib/dense/headerCounts";
+import {
+  ACCENTS,
+  FONT_PAIRINGS,
+  READING_EMPHASES,
+  SURFACE_TONES,
+} from "@/lib/dense/theme";
 import { MAX_SCALE, MIN_SCALE } from "@/lib/dense/useDenseScale";
 import { useSortOrderStore } from "@/lib/store/useSortOrderStore";
 import { cn } from "@/lib/utils";
@@ -20,6 +24,8 @@ import { keepPreviousData, useInfiniteQuery } from "@tanstack/react-query";
 import {
   ArrowDownAZ,
   ArrowUpAZ,
+  Eye,
+  EyeOff,
   LayoutGrid,
   List as ListIcon,
   Maximize2,
@@ -27,6 +33,7 @@ import {
   Plus,
   Search,
   SlidersHorizontal,
+  X,
   Upload,
 } from "lucide-react";
 import { useInView } from "react-intersection-observer";
@@ -35,6 +42,7 @@ import type {
   ZGetBookmarksRequest,
   ZGetBookmarksResponse,
 } from "@karakeep/shared/types/bookmarks";
+import { parseSearchQuery } from "@karakeep/shared/searchQueryParser";
 import { BookmarkGridContextProvider } from "@karakeep/shared-react/hooks/bookmark-grid-context";
 import { useTRPC } from "@karakeep/shared-react/trpc";
 
@@ -45,6 +53,21 @@ import { useDenseThemeContext } from "./DenseThemeController";
 import { QuickAddDialog } from "./QuickAddDialog";
 
 const VIEW_KEY = "k-dense-files-view";
+
+/**
+ * `formatRelativeSince` is computed off `Date.now()`, so its output can tick
+ * over to a different minute between SSR and hydration, producing a
+ * server/client text mismatch. Defer rendering it until after mount (SSR and
+ * the first client render both render nothing here, then the client fills in
+ * the real string) — the standard fix for this class of hydration mismatch.
+ */
+function useMounted() {
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+  return mounted;
+}
 
 /**
  * Shared shell for every control in the FILES header. The prototype drew
@@ -88,12 +111,20 @@ export default function DenseFilesView({
    *  to add it to the list. */
   disableAdd?: boolean;
 }) {
-  const router = useRouter();
   const api = useTRPC();
   const { view, setView } = useFilesView();
   const { scale, preference, setPreference } = useDenseScaleContext();
   const { preference: theme, setPreference: setTheme } = useDenseThemeContext();
   const [quickAddOpen, setQuickAddOpen] = useState(false);
+  // Inline search. The header used to link to /dashboard/search, which threw
+  // the current view away and landed on a page with no input on it — it told
+  // you to "search from the field above" while rendering no field at all.
+  // Searching a list you are already looking at is the same view with a
+  // narrower query, so it happens here.
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchText, setSearchText] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const sortOrder = useSortOrderStore((state) => state.sortOrder);
   const setSortOrder = useSortOrderStore((state) => state.setSortOrder);
   const resolvedSortOrder = sortOrder === "relevance" ? "desc" : sortOrder;
@@ -102,6 +133,7 @@ export default function DenseFilesView({
     ...query,
     sortOrder: resolvedSortOrder,
     includeContent: false,
+    includeCounts: true,
   };
 
   // The server prefetch in DenseFiles.tsx doesn't pass a sortOrder, so it is
@@ -132,46 +164,124 @@ export default function DenseFilesView({
       ),
     );
 
+  useEffect(() => {
+    const id = setTimeout(() => setDebouncedSearch(searchText), 200);
+    return () => clearTimeout(id);
+  }, [searchText]);
+
+  const isSearching = searchEnabled && debouncedSearch.trim().length > 0;
+
+  // Rows highlight the free-text part of the query and surface a note snippet
+  // for hits that matched only through the note. Neither works unless the
+  // parsed text is actually handed down — the search page and the mobile
+  // search home already pass it (see app/dashboard/search/page.tsx); this
+  // inline field did not, so its hits rendered unmarked.
+  const searchQueryText = useMemo(
+    () => (isSearching ? parseSearchQuery(debouncedSearch).text : ""),
+    [isSearching, debouncedSearch],
+  );
+
+  const searchResult = useInfiniteQuery(
+    api.bookmarks.searchBookmarks.infiniteQueryOptions(
+      {
+        text: debouncedSearch,
+        searchMode: "fts",
+        sortOrder: sortOrder === "relevance" ? "relevance" : resolvedSortOrder,
+      },
+      {
+        enabled: isSearching,
+        initialCursor: null,
+        getNextPageParam: (lastPage) => lastPage.nextCursor,
+        // Holds the previous hits while the next keystroke's query runs, so
+        // the list doesn't blink through empty on every character.
+        placeholderData: keepPreviousData,
+        gcTime: 0,
+      },
+    ),
+  );
+
+  const activeSource = isSearching
+    ? {
+        data: searchResult.data,
+        hasNextPage: searchResult.hasNextPage,
+        fetchNextPage: searchResult.fetchNextPage,
+        isFetchingNextPage: searchResult.isFetchingNextPage,
+      }
+    : { data, hasNextPage, fetchNextPage, isFetchingNextPage };
+
   // `data` is undefined on the first render of a non-default sort order,
   // where there is no server payload to seed from.
   const bookmarks = useMemo(
-    () => data?.pages.flatMap((p) => p.bookmarks) ?? [],
-    [data],
+    () => activeSource.data?.pages.flatMap((p) => p.bookmarks) ?? [],
+    [activeSource.data],
   );
 
   // The pill advertises ⌘K, so make it real — but only when search is
-  // actually available, otherwise the shortcut would just crash the page.
+  // actually available, otherwise the shortcut would offer something that
+  // cannot work. Opens the field in place; Escape closes it and restores the
+  // unfiltered view.
   useEffect(() => {
     if (!searchEnabled) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        router.push("/dashboard/search");
+        setSearchOpen(true);
+        // The input mounts in this same commit, so focusing has to wait for
+        // it to exist.
+        requestAnimationFrame(() => searchInputRef.current?.focus());
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [searchEnabled, router]);
+  }, [searchEnabled]);
+
+  const closeSearch = () => {
+    setSearchOpen(false);
+    setSearchText("");
+    setDebouncedSearch("");
+  };
 
   const { ref: loadMoreRef, inView } = useInView();
   useEffect(() => {
-    if (inView && hasNextPage && !isFetchingNextPage) {
-      fetchNextPage();
+    if (
+      inView &&
+      activeSource.hasNextPage &&
+      !activeSource.isFetchingNextPage
+    ) {
+      activeSource.fetchNextPage();
     }
-  }, [inView, hasNextPage, isFetchingNextPage, fetchNextPage]);
+  }, [
+    inView,
+    activeSource.hasNextPage,
+    activeSource.isFetchingNextPage,
+    activeSource.fetchNextPage,
+  ]);
 
   // Only work that is actually outstanding counts. `summarizationStatus` is
   // `success | failure | pending | null`, and `null` means "never queued" —
   // which is every bookmark on a server with no AI configured, so counting
   // anything-but-success reported "24 items · 24 unsummarised" forever.
-  const unsummarisedCount = bookmarks.filter(
+  const loadedUnsummarisedCount = bookmarks.filter(
     (b) => b.summarizationStatus === "pending",
   ).length;
+  // The header total/unsummarised numbers come from the SSR-seeded first
+  // page's collection-wide counts (see headerCounts.ts), not the loaded
+  // rows — this is what keeps the number stable while paginating. The
+  // fallback to loaded-derived numbers only kicks in when there is no
+  // server-seeded page yet (e.g. a non-default sort order) or the server
+  // didn't answer with counts.
+  const { total: totalCount, unsummarised: unsummarisedCount } =
+    resolveHeaderCounts({
+      firstPage: data?.pages[0],
+      loadedCount: bookmarks.length,
+      loadedUnsummarisedCount,
+    });
   const mostRecentModified = bookmarks.reduce<Date | null>((acc, b) => {
     const candidate = b.modifiedAt ?? b.createdAt;
     if (!acc || candidate > acc) return candidate;
     return acc;
   }, null);
+  const mounted = useMounted();
 
   return (
     // Read by useBookmarkPostCreationHook, inside the QuickAddDialog below:
@@ -196,26 +306,87 @@ export default function DenseFilesView({
                 {label}
               </h1>
               <p className="font-k-mono text-k-fg-dim text-[11.5px]">
-                {bookmarks.length} item{bookmarks.length === 1 ? "" : "s"} ·{" "}
-                {unsummarisedCount} unsummarised
-                {mostRecentModified && (
-                  <> · updated {formatRelativeSince(mostRecentModified)}</>
+                {isSearching ? (
+                  <>
+                    {bookmarks.length} result
+                    {bookmarks.length === 1 ? "" : "s"} for &ldquo;
+                    {debouncedSearch}&rdquo;
+                  </>
+                ) : (
+                  <>
+                    {totalCount} item{totalCount === 1 ? "" : "s"} ·{" "}
+                    {unsummarisedCount} unsummarised
+                    {mounted && mostRecentModified && (
+                      <> · updated {formatRelativeSince(mostRecentModified)}</>
+                    )}
+                  </>
                 )}
               </p>
             </div>
 
             <div className="ml-auto flex items-center gap-[10px]">
               {searchEnabled ? (
-                <Link
-                  href="/dashboard/search"
-                  className={cn(CONTROL_SHELL, "gap-2 px-[12px] text-[12.5px]")}
-                >
-                  <Search size={15} strokeWidth={1.75} />
-                  Search
-                  <kbd className="font-k-mono text-k-fg-dim ml-1 text-[10px]">
-                    ⌘K
-                  </kbd>
-                </Link>
+                searchOpen ? (
+                  <div
+                    className={cn(
+                      CONTROL_SHELL,
+                      "focus-within:border-k-accent group gap-2 px-[10px]",
+                    )}
+                  >
+                    {/* Accent tint tracks real focus (group-focus-within),
+                        not just "the box is open" — so it fades back once
+                        you tab/click away without closing the box. */}
+                    <Search
+                      size={15}
+                      strokeWidth={1.75}
+                      className="text-k-fg-dim group-focus-within:text-k-accent flex-none"
+                    />
+                    <input
+                      ref={searchInputRef}
+                      value={searchText}
+                      onChange={(e) => setSearchText(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") closeSearch();
+                      }}
+                      placeholder={`Search ${label.toLowerCase()}…`}
+                      aria-label="Search bookmarks"
+                      // k-search-input: opts out of the fork-wide
+                      // :focus-visible ring (dense-theme.css) — this pill's
+                      // own focus-within border is the focus affordance;
+                      // the ring duplicated it as a second, inner highlight
+                      // crowded inside the same small control.
+                      className="k-search-input text-k-fg placeholder:text-k-fg-dim w-[200px] bg-transparent text-[12.5px] outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={closeSearch}
+                      aria-label="Close search"
+                      className="text-k-fg-dim hover:text-k-fg-muted flex-none"
+                    >
+                      <X size={13} strokeWidth={2} />
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchOpen(true);
+                      requestAnimationFrame(() =>
+                        searchInputRef.current?.focus(),
+                      );
+                    }}
+                    className={cn(
+                      CONTROL_SHELL,
+                      "hover:text-k-fg hover:border-k-accent-border gap-2 px-[12px] text-[12.5px]",
+                    )}
+                  >
+                    <Search size={15} strokeWidth={1.75} />
+                    Search
+                    <kbd className="font-k-mono text-k-fg-dim ml-1 text-[10px]">
+                      ⌘K
+                    </kbd>
+                  </button>
+                )
               ) : (
                 <span
                   title="Search needs a search backend configured on the server (see Karakeep's search configuration docs)."
@@ -381,6 +552,40 @@ export default function DenseFilesView({
                       </button>
                     ))}
                   </div>
+                  <DropdownMenuLabel>Font</DropdownMenuLabel>
+                  <div className="flex gap-[6px] px-2 pb-1.5">
+                    {FONT_PAIRINGS.map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        aria-pressed={theme.font === f.id}
+                        onClick={() => setTheme({ font: f.id })}
+                        className={cn(
+                          "flex-1 rounded-[6px] border px-[6px] py-[5px] text-[10.5px] transition-colors",
+                          theme.font === f.id
+                            ? "border-k-accent-border text-k-fg bg-k-border-soft"
+                            : "border-k-border text-k-fg-muted hover:text-k-fg-soft",
+                        )}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    onClick={() =>
+                      setTheme({ showSummaryIcon: !theme.showSummaryIcon })
+                    }
+                  >
+                    {theme.showSummaryIcon ? (
+                      <EyeOff className="mr-2 size-4" />
+                    ) : (
+                      <Eye className="mr-2 size-4" />
+                    )}
+                    {theme.showSummaryIcon
+                      ? "Hide summary icon"
+                      : "Show summary icon"}
+                  </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
               {/* Segmented view toggle. Same shell height as every other
@@ -392,10 +597,10 @@ export default function DenseFilesView({
                   aria-pressed={view === "list"}
                   onClick={() => setView("list")}
                   className={cn(
-                    "flex size-[20px] items-center justify-center rounded-[5px]",
+                    "flex size-[20px] items-center justify-center rounded-[5px] transition-colors",
                     view === "list"
                       ? "bg-k-accent text-k-accent-fg"
-                      : "text-k-fg-muted",
+                      : "text-k-fg-muted hover:text-k-fg hover:bg-k-border-soft/60",
                   )}
                 >
                   <ListIcon size={13} strokeWidth={2} />
@@ -406,10 +611,10 @@ export default function DenseFilesView({
                   aria-pressed={view === "grid"}
                   onClick={() => setView("grid")}
                   className={cn(
-                    "flex size-[20px] items-center justify-center rounded-[5px]",
+                    "flex size-[20px] items-center justify-center rounded-[5px] transition-colors",
                     view === "grid"
                       ? "bg-k-accent text-k-accent-fg"
-                      : "text-k-fg-muted",
+                      : "text-k-fg-muted hover:text-k-fg hover:bg-k-border-soft/60",
                   )}
                 >
                   <LayoutGrid size={13} strokeWidth={2} />
@@ -424,11 +629,11 @@ export default function DenseFilesView({
             </div>
           ) : view === "list" ? (
             <div className="flex flex-1 flex-col">
-              {bookmarks.map((bookmark, i) => (
+              {bookmarks.map((bookmark) => (
                 <DenseBookmarkRow
                   key={bookmark.id}
                   bookmark={bookmark}
-                  selected={i === 0}
+                  searchQuery={searchQueryText}
                 />
               ))}
             </div>
@@ -440,15 +645,15 @@ export default function DenseFilesView({
             </div>
           )}
 
-          {hasNextPage && (
+          {activeSource.hasNextPage && (
             <div ref={loadMoreRef} className="py-4 text-center">
               <button
                 type="button"
-                onClick={() => fetchNextPage()}
-                disabled={isFetchingNextPage}
+                onClick={() => activeSource.fetchNextPage()}
+                disabled={activeSource.isFetchingNextPage}
                 className="font-k-mono text-k-fg-dim hover:text-k-fg-muted text-[11px]"
               >
-                {isFetchingNextPage ? "Loading…" : "Load more"}
+                {activeSource.isFetchingNextPage ? "Loading…" : "Load more"}
               </button>
             </div>
           )}

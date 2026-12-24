@@ -9,7 +9,65 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Synced with upstream Karakeep at
+  [`44ea028`](https://github.com/karakeep-app/karakeep/commit/44ea028)
+  (22 commits past the 0.1.0 base, ~0.33.2). Everything the fork owns —
+  the dense list/grid/detail UI, the mobile shell, runtime theming, the
+  `skipped` inference statuses — is unchanged; this is upstream's engine
+  and platform work coming in. Only `pnpm-lock.yaml` conflicted, and it
+  was regenerated rather than hand-merged. Of note for this fork:
+  - **Next.js 16.3** (from 16.2). No fork-side changes were needed.
+  - **Bookmark pagination**: upstream tightened `limit` validation to
+    `int().min(1)` and fixed cursor tie-breakers, and dropped the unused
+    `ids` parameter from the `getBookmarks` tRPC endpoint. Verified the
+    fork's own callers pass integer limits within 1–100 and none passed
+    `ids`, so no dense/mobile component needed changing.
+  - **Chrome container**: upstream replaced the third-party
+    `alpine-chrome` image with its own `ghcr.io/karakeep-app/karakeep-chrome`.
+    `docker/docker-compose.yml` now pulls that for the crawler while
+    continuing to pull this fork's own `ghcr.io/hexpum/keepsake-ui` for
+    the app itself. Upstream's `chrome.yml` publish workflow is inert
+    here — it is guarded on `github.repository == 'karakeep-app/karakeep'`.
+  - **Theme-aware favicon**, worker crash-loop and RSS scheduling fixes,
+    asset-upload collision fix, touch-friendly bulk selection, and iOS
+    context menus in the Expo app, all taken as-is.
+
 ### Fixed
+
+- The sign-in, sign-up, reset-password, forgot-password and invite-accept
+  forms could put credentials in the URL. Each is a client component whose
+  only submit path is react-hook-form's `handleSubmit`, and none set an
+  HTML `method` — and a `<form>` with no `method` defaults to GET. A submit
+  landing in the gap between first paint and hydration is therefore handled
+  natively by the browser, navigating to the same route with every field as
+  a query parameter: `/signin?email=…&password=…`. That puts the password in
+  plaintext into browser history, the `Referer` of anything this page loads,
+  and every access log and proxy in front of the app; the reset and invite
+  forms also carry their single-use token. Reproduced deterministically by
+  blocking `/_next/static/**` so hydration never runs. All five now set
+  `method="post"`, which changes nothing once hydrated (`handleSubmit` still
+  preventDefaults) and keeps the un-hydrated fallback harmless, since
+  POSTing to one of these routes simply re-renders it. Every other form in
+  the app lives inside a dialog that cannot be opened without JS, so none of
+  them has an un-hydrated submit path.
+- The fork's two dialogs — quick-add and the intercepted bookmark preview —
+  had no accessible description, so Radix wired `aria-describedby` to
+  nothing and a screen reader announced an undescribed dialog (and Radix
+  warned about it on every open). Both now carry an `sr-only`
+  `DialogDescription`. The preview modal's `DialogHeader` was also a sibling
+  of `DialogContent` rather than a child of it; since Radix only mounts the
+  content while the dialog is open, the header's "Preview" text was sitting
+  in the DOM permanently instead of appearing with the dialog. It now lives
+  inside the content.
+
+  The same missing-description warning still comes from 20 upstream dialogs
+  (`ManageListsModal`, `BulkTagModal`, `AddApiKey`, `WebhookSettings`,
+  `KeyboardShortcutsDialog`, the admin dialogs and others). Those are
+  unmodified upstream components, and writing 20 descriptions into them here
+  would conflict on every future sync for a fix that belongs upstream, so
+  they are deliberately left alone rather than silenced.
 
 - Opening `/dashboard/search` without a query fired a `searchBookmarks`
   request for the empty string, and the page turned any search failure into

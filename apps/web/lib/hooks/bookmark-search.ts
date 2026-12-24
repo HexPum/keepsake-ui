@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useClientConfig } from "@/lib/clientConfig";
 import { useSortOrderStore } from "@/lib/store/useSortOrderStore";
@@ -7,35 +7,46 @@ import { keepPreviousData, useInfiniteQuery } from "@tanstack/react-query";
 import type { ZBookmarkSearchMode } from "@karakeep/shared/types/bookmarks";
 import { useTRPC } from "@karakeep/shared-react/trpc";
 import { parseSearchQuery } from "@karakeep/shared/searchQueryParser";
+import { getSemanticSearchTerms } from "@karakeep/shared/semanticSearchQuery";
 
+import {
+  buildBookmarkSearchHref,
+  KEYWORD_SEARCH_MODE,
+  resolveBookmarkSearchMode,
+} from "../bookmarkSearchMode";
 import { useInSearchPageStore } from "../store/useInSearchPageStore";
 
-const DEFAULT_SEARCH_MODE: ZBookmarkSearchMode = "fts";
-
-function parseSearchMode(value: string | null): ZBookmarkSearchMode {
-  if (value === "semantic" || value === "hybrid") {
-    return value;
-  }
-  return DEFAULT_SEARCH_MODE;
-}
-
-function buildSearchHref(query: string, mode: ZBookmarkSearchMode) {
-  const params = new URLSearchParams();
-  if (query) {
-    params.set("q", query);
-  }
-  if (mode !== DEFAULT_SEARCH_MODE) {
-    params.set("mode", mode);
-  }
-  const queryString = params.toString();
-  return `/dashboard/search${queryString ? `?${queryString}` : ""}`;
+/** Keep newer typing when the URL acknowledges an older debounced search. */
+export function useSearchQueryDraft(query: string) {
+  const [value, setState] = useState(query);
+  const sourceQuery = useRef(query);
+  sourceQuery.current = query;
+  const draft = useRef({ value: query, dirty: false });
+  const setValue = useCallback((next: string) => {
+    draft.current = { value: next, dirty: next !== sourceQuery.current };
+    setState(next);
+  }, []);
+  const resetValue = useCallback((next: string) => {
+    draft.current = { value: next, dirty: false };
+    setState(next);
+  }, []);
+  useEffect(() => {
+    if (!draft.current.dirty || draft.current.value === query) {
+      resetValue(query);
+    }
+  }, [query, resetValue]);
+  return { value, setValue, resetValue };
 }
 
 export function useBookmarkSearchState() {
   const { semanticSearchEnabled } = useClientConfig().search;
   const searchParams = useSearchParams();
   const searchQuery = searchParams.get("q") ?? "";
-  const searchMode = parseSearchMode(searchParams.get("mode"));
+  const searchMode = resolveBookmarkSearchMode(
+    searchParams.get("mode"),
+    semanticSearchEnabled,
+    searchQuery,
+  );
   const pathname = usePathname();
   const lastSearch = useRef({ searchQuery, searchMode });
 
@@ -48,12 +59,16 @@ export function useBookmarkSearchState() {
 
   const effectiveSearch = lastSearch.current;
   const parsed = useMemo(
-    () => parseSearchQuery(effectiveSearch.searchQuery),
+    () =>
+      parseSearchQuery(
+        getSemanticSearchTerms(effectiveSearch.searchQuery)?.join(" ") ??
+          effectiveSearch.searchQuery,
+      ),
     [effectiveSearch.searchQuery],
   );
   const selectedSearchMode = semanticSearchEnabled
     ? effectiveSearch.searchMode
-    : DEFAULT_SEARCH_MODE;
+    : KEYWORD_SEARCH_MODE;
 
   // A query with no text (e.g. one made up entirely of qualifiers like
   // `is:fav`) has nothing to embed, so it can only be served by full-text
@@ -65,7 +80,7 @@ export function useBookmarkSearchState() {
     searchMode: selectedSearchMode,
     effectiveSearchMode: hasQueryText
       ? selectedSearchMode
-      : DEFAULT_SEARCH_MODE,
+      : KEYWORD_SEARCH_MODE,
     parsedSearchQuery: parsed,
   };
 }
@@ -87,13 +102,14 @@ export function useDoBookmarkSearch() {
 
   const navigateToSearch = useCallback(
     (query: string, mode: ZBookmarkSearchMode) => {
-      router.replace(buildSearchHref(query, mode));
+      router.replace(buildBookmarkSearchHref(query, mode));
     },
     [router],
   );
 
   const doSearch = useCallback(
     (val: string) => {
+      if (timeoutId.current) clearTimeout(timeoutId.current);
       timeoutId.current = null;
       navigateToSearch(val, searchMode);
     },
@@ -107,7 +123,7 @@ export function useDoBookmarkSearch() {
       }
       timeoutId.current = setTimeout(() => {
         doSearch(val);
-      }, 10);
+      }, 300);
     },
     [doSearch],
   );
@@ -118,7 +134,13 @@ export function useDoBookmarkSearch() {
         clearTimeout(timeoutId.current);
         timeoutId.current = null;
       }
-      navigateToSearch(query, mode);
+      // An explicit mode choice exits the shortcut so the user's selection
+      // takes effect instead of being overridden by the leading marker.
+      const terms = getSemanticSearchTerms(query);
+      const nextQuery =
+        mode === "semantic" ? query : (terms?.join(" ") ?? query);
+      navigateToSearch(nextQuery, mode);
+      return nextQuery;
     },
     [navigateToSearch, searchQuery],
   );
@@ -159,6 +181,7 @@ export function useBookmarkSearch({
     hasNextPage,
     fetchNextPage,
     isFetchingNextPage,
+    refetch,
   } = useInfiniteQuery(
     api.bookmarks.searchBookmarks.infiniteQueryOptions(
       {
@@ -172,6 +195,12 @@ export function useBookmarkSearch({
         gcTime: 0,
         initialCursor: null,
         getNextPageParam: (lastPage) => lastPage.nextCursor,
+        // The search backend being unreachable is a real, recoverable
+        // failure mode (e.g. the search index restarting), not a bug to
+        // retry-and-hope-away silently. Fail fast so the page can show an
+        // error state instead of sitting on the loading skeleton through
+        // several rounds of default retry backoff.
+        retry: 1,
       },
     ),
   );
@@ -184,5 +213,6 @@ export function useBookmarkSearch({
     hasNextPage,
     fetchNextPage,
     isFetchingNextPage,
+    refetch,
   };
 }

@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { FavouritedActionIcon } from "@/components/dashboard/bookmarks/icons";
+import { useDenseThemeContext } from "@/components/dashboard/dense/DenseThemeController";
 import {
   getDenseRowSource,
   getDenseRowTitle,
@@ -26,6 +27,7 @@ export function DenseBookmarkCard({
 }) {
   const bookmark = useLiveBookmark(initialBookmark);
   const { mutate: updateBookmark, isPending } = useUpdateBookmark({});
+  const { preference: theme } = useDenseThemeContext();
 
   const title = getDenseRowTitle(bookmark);
   const source = getDenseRowSource(bookmark);
@@ -36,13 +38,15 @@ export function DenseBookmarkCard({
   return (
     <div
       {...navigate}
-      className="border-k-border bg-k-surface-1 group relative flex cursor-pointer flex-col gap-2 rounded-[12px] border p-[16px_17px]"
+      className="border-k-border hover:border-k-accent-border bg-k-surface-1 group relative flex cursor-pointer flex-col gap-2 rounded-[12px] border p-[16px_17px] transition-colors"
     >
-      <div className="relative z-10 flex items-center justify-between">
-        <span className="font-k-mono text-k-fg-dim text-[10px] font-medium uppercase tracking-[0.08em]">
-          {source ?? "AI title"}
-        </span>
-        <div className="text-k-icon flex items-center gap-2">
+      <div className="relative z-10 flex items-center">
+        {source && (
+          <span className="font-k-mono text-k-fg-dim text-[10px] font-medium uppercase tracking-[0.08em]">
+            {source}
+          </span>
+        )}
+        <div className="text-k-icon ml-auto flex items-center gap-2">
           <button
             type="button"
             aria-label={bookmark.favourited ? "Unfavourite" : "Favourite"}
@@ -82,7 +86,7 @@ export function DenseBookmarkCard({
         >
           {title}
         </Link>
-        {!isPendingSummary && bookmark.summary && (
+        {!isPendingSummary && bookmark.summary && theme.showSummaryIcon && (
           <Sparkles size={13} className="text-k-accent flex-none opacity-65" />
         )}
       </div>

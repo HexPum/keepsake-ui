@@ -1,215 +1,223 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import { EditListModal } from "@/components/dashboard/lists/EditListModal";
-import {
-  getDenseRowSource,
-  getDenseRowTitle,
-} from "@/lib/dense/bookmarkDisplay";
 import { useQuery } from "@tanstack/react-query";
-import { Plus } from "lucide-react";
 
 import { useBookmarkLists } from "@karakeep/shared-react/hooks/lists";
 import { useTRPC } from "@karakeep/shared-react/trpc";
 
-function SectionRule({ label }: { label: string }) {
-  return (
-    <div className="flex items-center gap-[10px] pb-[4px] pt-[10px]">
-      <span className="font-k-mono text-k-fg-dim text-[10px] tracking-[0.08em]">
-        {label}
-      </span>
-      <div className="border-k-border h-px flex-1" />
-    </div>
-  );
-}
-
 /**
- * The mobile browse() screen (design/Keepsake Mobile Designs.html, screen
- * 2d) — lists, tags and a "recently added" glance collapse onto one
- * screen rather than three tabs, per the design's own capture-screen note
- * ("Lists, tags and the grid view collapse into one browse surface rather
- * than three tabs") and the earlier call to fold Tags into this tab
- * instead of giving it a fifth slot (see MobileTabBar's doc comment).
+ * The mobile browse() screen — exact copy of Figma design (ListsScreen),
+ * wired to keepsake-ui's backend data. Shows expandable lists with colors.
  *
- * Scope boundary, not an oversight: this screen is the browse *overview*
- * only, matching what the design actually drew. Opening a list or a tag
- * from here (or the "All lists"/"All tags" links) lands on the existing
- * desktop list/tag detail pages, not yet mobile-styled — same boundary
- * Phase 3 already drew around `/dashboard/bookmarks`. Those pages remain
- * fully functional, just squeezed to phone width, until a later pass.
+ * Rendered on `/dashboard/lists` route, `sm:hidden`.
  */
 export function MobileBrowse() {
   const api = useTRPC();
-  const [newListOpen, setNewListOpen] = useState(false);
+  const [isNewListOpen, setIsNewListOpen] = useState(false);
 
   const { data: listsData } = useBookmarkLists();
   const { data: listStats } = useQuery(api.lists.stats.queryOptions());
-  const { data: tagsData } = useQuery(
-    api.tags.list.queryOptions({ sortBy: "usage" }),
-  );
-  const { data: recentData } = useQuery(
-    api.bookmarks.getBookmarks.queryOptions({
-      archived: false,
-      sortOrder: "desc",
-      limit: 4,
-      includeContent: false,
-      useCursorV2: true,
-    }),
-  );
 
-  // Every section reads its own count out of an inflight-vs-empty query, so
-  // track loading centrally rather than letting each section's own "empty"
-  // branch flash before the first real response lands.
-  const isPending =
-    listsData === undefined ||
-    listStats === undefined ||
-    tagsData === undefined;
+  const isPending = listsData === undefined || listStats === undefined;
 
-  const topLevelLists = useMemo(
-    () => (listsData?.data ?? []).filter((l) => !l.parentId),
-    [listsData],
-  );
-  // Usage-sorted tags cloud, capped the same way the sidebar caps lists —
-  // "All tags" is one tap away for the rest.
-  const tags = (tagsData?.tags ?? []).slice(0, 24);
-  const totalItems = topLevelLists.reduce(
-    (sum, list) => sum + (listStats?.stats.get(list.id) ?? 0),
-    0,
-  );
+  const lists = (listsData?.data ?? []).filter((l) => !l.parentId);
+
+  // Generate a deterministic color for each list based on icon
+  const listColors = [
+    "#f4a26b",
+    "#7eb8a4",
+    "#a89fd8",
+    "#d4846a",
+    "#b8a87e",
+    "#7eabd8",
+  ];
+  // Index by the first *code point*, not the first UTF-16 code unit. Every
+  // emoji outside the BMP (📁 🚀 📚 📌 …) is a surrogate pair whose
+  // charCodeAt(0) is the shared high surrogate — 55356 or 55357 — so all of
+  // them collapsed onto just two of the six colours. Spreading the string
+  // iterates code points, and the `undefined` guard covers an empty icon,
+  // which previously indexed with NaN and produced a transparent dot.
+  const getListColor = (icon: string): string => {
+    const codePoint = [...icon][0]?.codePointAt(0);
+    if (codePoint === undefined) return listColors[0];
+    return listColors[codePoint % listColors.length];
+  };
 
   return (
-    <div className="flex h-full flex-col sm:hidden">
-      <div className="flex-none px-[16px] pb-[10px] pt-[14px]">
-        <div className="flex items-baseline gap-[10px]">
-          <h1 className="text-k-fg text-[22px] font-semibold tracking-[-0.02em]">
-            Lists
-          </h1>
-          {!isPending && (
-            <span className="font-k-mono text-k-fg-dim text-[10.5px]">
-              {`// ${topLevelLists.length} · ${totalItems} items`}
-            </span>
-          )}
-          <button
-            type="button"
-            aria-label="New list"
-            onClick={() => setNewListOpen(true)}
-            className="border-k-border bg-k-surface-1 text-k-fg-muted ml-auto flex size-[30px] flex-none items-center justify-center rounded-[9px] border"
-          >
-            <Plus size={15} strokeWidth={2} />
-          </button>
-        </div>
+    <div style={{ padding: "16px 0 0", animation: "fadeIn 0.2s ease" }}>
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          padding: "0 20px 18px",
+        }}
+      >
+        <span
+          style={{
+            fontFamily: 'var(--font-k-mono), "IBM Plex Mono", monospace',
+            fontSize: 12,
+            fontWeight: 600,
+            letterSpacing: "0.08em",
+          }}
+        >
+          LISTS
+        </span>
+        <span
+          style={{
+            fontFamily: 'var(--font-k-mono), "IBM Plex Mono", monospace',
+            fontSize: 11,
+            color: "var(--k-fg-dim)",
+          }}
+        >
+          {!isPending ? `${lists.length} active` : ""}
+        </span>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-[16px] pb-[24px]">
-        {isPending ? (
-          <div className="grid grid-cols-2 gap-[9px]">
-            {Array.from({ length: 4 }).map((_, i) => (
+      <div style={{ display: "flex", flexDirection: "column", gap: 1 }}>
+        {isPending
+          ? Array.from({ length: 4 }).map((_, i) => (
               <div
                 key={i}
-                className="border-k-border bg-k-surface-1 flex h-[92px] flex-col gap-[20px] rounded-[12px] border p-[13px]"
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 14,
+                  padding: "16px 20px",
+                  background: "var(--k-surface-1)",
+                  borderBottom: "1px solid var(--k-border)",
+                  animation: `fadeIn 0.2s ease ${i * 0.05}s both`,
+                }}
               >
-                <div className="bg-k-border size-[17px] rounded-[4px]" />
-                <div className="flex flex-col gap-[6px]">
-                  <div className="bg-k-border h-2.5 w-3/4 rounded-[3px]" />
-                  <div className="bg-k-border h-2 w-1/3 rounded-[3px]" />
-                </div>
+                <div
+                  style={{
+                    width: 10,
+                    height: 10,
+                    borderRadius: "50%",
+                    background: "var(--k-border)",
+                    flexShrink: 0,
+                  }}
+                />
+                <div
+                  style={{
+                    height: 4,
+                    background: "var(--k-border)",
+                    borderRadius: 2,
+                    flex: 1,
+                  }}
+                />
               </div>
-            ))}
-          </div>
-        ) : topLevelLists.length > 0 ? (
-          <div className="grid grid-cols-2 gap-[9px]">
-            {topLevelLists.map((list) => (
+            ))
+          : lists.map((list, i) => (
               <Link
                 key={list.id}
                 href={`/dashboard/lists/${list.id}`}
-                className="border-k-border bg-k-surface-1 flex flex-col gap-[20px] rounded-[12px] border p-[13px]"
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 14,
+                  padding: "16px 20px",
+                  background: "transparent",
+                  border: "none",
+                  borderBottom: "1px solid var(--k-border)",
+                  cursor: "pointer",
+                  textAlign: "left",
+                  animation: `fadeIn 0.2s ease ${i * 0.05}s both`,
+                  transition: "background 0.15s",
+                  textDecoration: "none",
+                  color: "inherit",
+                }}
               >
-                <span className="text-[17px]" aria-hidden>
-                  {list.icon}
+                <div
+                  style={{
+                    width: 10,
+                    height: 10,
+                    borderRadius: "50%",
+                    background: getListColor(list.icon),
+                    flexShrink: 0,
+                  }}
+                />
+                <span
+                  style={{
+                    fontFamily:
+                      'var(--font-k-mono), "IBM Plex Mono", monospace',
+                    fontSize: 14,
+                    color: "var(--k-fg)",
+                    flex: 1,
+                  }}
+                >
+                  {list.name}
                 </span>
-                <span className="flex flex-col gap-[3px]">
-                  <span className="text-k-fg truncate text-[13.5px] font-semibold">
-                    {list.name}
-                  </span>
-                  <span className="font-k-mono text-k-fg-dim text-[10.5px]">
-                    {(listStats?.stats.get(list.id) ?? 0).toLocaleString()}{" "}
-                    items
-                  </span>
+                <span
+                  style={{
+                    fontFamily:
+                      'var(--font-k-mono), "IBM Plex Mono", monospace',
+                    fontSize: 12,
+                    color: "var(--k-fg-dim)",
+                  }}
+                >
+                  {(listStats?.stats.get(list.id) ?? 0).toLocaleString()}
                 </span>
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="var(--k-fg-dim)"
+                  strokeWidth="1.6"
+                  style={{ width: 14, height: 14 }}
+                >
+                  <polyline points="9 18 15 12 9 6" />
+                </svg>
               </Link>
             ))}
-          </div>
-        ) : (
-          <button
-            type="button"
-            onClick={() => setNewListOpen(true)}
-            className="text-k-fg-dim border-k-border-dashed w-full rounded-[12px] border border-dashed py-[20px] text-center text-[12.5px]"
-          >
-            No lists yet — create one
-          </button>
-        )}
-        {topLevelLists.length > 0 && (
-          <Link
-            href="/dashboard/lists"
-            className="text-k-fg-dim/70 hover:text-k-fg-muted block pt-[9px] text-[11px]"
-          >
-            All lists
-          </Link>
-        )}
-
-        {tags.length > 0 && (
-          <>
-            <SectionRule label="// tags" />
-            <div className="flex flex-wrap gap-[7px]">
-              {tags.map((tag) => (
-                <Link
-                  key={tag.id}
-                  href={`/dashboard/tags/${tag.id}`}
-                  className="border-k-border-soft text-k-fg-muted flex items-baseline gap-[6px] rounded-full border px-[12px] py-[5px] text-[12.5px]"
-                >
-                  {tag.name}
-                  <span className="font-k-mono text-k-fg-dim text-[10px]">
-                    {tag.numBookmarks}
-                  </span>
-                </Link>
-              ))}
-            </div>
-            <Link
-              href="/dashboard/tags"
-              className="text-k-fg-dim/70 hover:text-k-fg-muted block pt-[9px] text-[11px]"
-            >
-              All tags
-            </Link>
-          </>
-        )}
-
-        {recentData && recentData.bookmarks.length > 0 && (
-          <>
-            <SectionRule label="// recently_added" />
-            <div className="grid grid-cols-2 gap-[9px]">
-              {recentData.bookmarks.map((bookmark) => (
-                <Link
-                  key={bookmark.id}
-                  href={`/dashboard/preview/${bookmark.id}`}
-                  className="border-k-border bg-k-surface-1 flex flex-col gap-[7px] rounded-[12px] border p-[12px]"
-                >
-                  {getDenseRowSource(bookmark) && (
-                    <span className="font-k-mono text-k-fg-dim truncate text-[10px]">
-                      {getDenseRowSource(bookmark)}
-                    </span>
-                  )}
-                  <span className="text-k-fg line-clamp-2 text-[12.5px] font-semibold leading-[1.35]">
-                    {getDenseRowTitle(bookmark)}
-                  </span>
-                </Link>
-              ))}
-            </div>
-          </>
-        )}
       </div>
 
-      <EditListModal open={newListOpen} setOpen={setNewListOpen} />
+      <div style={{ padding: "24px 20px 0" }}>
+        {/* Driven by `open`/`setOpen` rather than by wrapping the button in
+            EditListModal's own DialogTrigger: passing no children means it
+            renders no trigger at all, which keeps this off the
+            `DialogTrigger asChild` → Slot path that the desktop "New List"
+            button currently hydrates badly on. */}
+        <EditListModal open={isNewListOpen} setOpen={setIsNewListOpen} />
+        <button
+          type="button"
+          onClick={() => setIsNewListOpen(true)}
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 10,
+            padding: "13px 16px",
+            background: "var(--k-surface-1)",
+            border: "1px dashed var(--k-border-soft)",
+            borderRadius: 12,
+            cursor: "pointer",
+            width: "100%",
+            color: "var(--k-fg-muted)",
+          }}
+        >
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="var(--k-accent)"
+            strokeWidth="1.8"
+            style={{ width: 16, height: 16 }}
+          >
+            <line x1="12" y1="5" x2="12" y2="19" />
+            <line x1="5" y1="12" x2="19" y2="12" />
+          </svg>
+          <span
+            style={{
+              fontFamily: 'var(--font-k-mono), "IBM Plex Mono", monospace',
+              fontSize: 12,
+              color: "var(--k-fg-muted)",
+            }}
+          >
+            new_list
+          </span>
+        </button>
+      </div>
     </div>
   );
 }

@@ -15,6 +15,7 @@
     "seed:snapshot": "pnpm --filter @karakeep/seed-snapshot run snapshot",
     "workers": "pnpm --filter @karakeep/workers run start",
     "web": "pnpm --filter @karakeep/web run dev",
+    "dev:search": "scripts/dev-search.sh",
     "web:portless": "pnpm --filter @karakeep/web run dev:portless",
     "android": "pnpm --filter @karakeep/mobile android",
     "ios": "pnpm --filter @karakeep/mobile ios",
@@ -36,7 +37,7 @@
     "oxfmt": "^0.45.0",
     "oxlint": "^1.60.0",
     "sherif": "^1.6.1",
-    "turbo": "^2.5.5"
+    "turbo": "^2.10.0"
   },
   "packageManager": "pnpm@11.2.1"
 }

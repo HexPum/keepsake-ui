@@ -40,6 +40,14 @@ import { EnqueueOptions } from "@karakeep/shared/queueing";
 import { getRateLimitClient } from "@karakeep/shared/ratelimiting";
 import { FilterQuery, getSearchClient } from "@karakeep/shared/search";
 import { parseSearchQuery } from "@karakeep/shared/searchQueryParser";
+import {
+  searchQueryWords,
+  textMatchesQueryWords,
+} from "@karakeep/shared/searchTextMatch";
+import {
+  getSemanticSearchTerms,
+  MAX_SEMANTIC_SEARCH_TERMS,
+} from "@karakeep/shared/semanticSearchQuery";
 import type {
   ZBookmarkContent,
   ZBookmarkSource,
@@ -61,7 +69,10 @@ import {
 } from "@karakeep/shared/types/bookmarks";
 import type { ZBookmarkTags } from "@karakeep/shared/types/tags";
 import { ANCHOR_TEXT_MAX_LENGTH } from "@karakeep/shared/utils/reading-progress-dom";
-import { normalizeTagName } from "@karakeep/shared/utils/tag";
+import {
+  normalizeTagName,
+  tagCaseInsensitiveKey,
+} from "@karakeep/shared/utils/tag";
 import { getVectorStoreClient } from "@karakeep/shared/vectorStore";
 import type { VectorFilterQuery } from "@karakeep/shared/vectorStore";
 import { bookmarkCreationCounter } from "../stats";
@@ -178,10 +189,14 @@ export function createSemanticSearchRateLimitMiddleware<T>() {
     };
     input: {
       searchMode: "fts" | "semantic" | "hybrid";
+      text?: string;
     };
     next: () => Promise<T>;
   }) {
-    if (opts.input.searchMode === "fts") {
+    if (
+      opts.input.searchMode === "fts" &&
+      getSemanticSearchTerms(opts.input.text ?? "") === null
+    ) {
       return opts.next();
     }
     return rateLimitMiddleware(opts);
@@ -616,11 +631,15 @@ export const bookmarksAppRouter = router({
           somethingChanged = true;
         }
 
-        if (input.text) {
+        if (input.text !== undefined) {
           const result = await tx
             .update(bookmarkTexts)
             .set({
-              text: input.text,
+              // `null` and "" both mean "clear the body". The column is NOT
+              // NULL, so normalise instead of skipping the write — skipping
+              // answered 200 while silently keeping the previous content,
+              // which made an emptied note impossible to save.
+              text: input.text ?? "",
             })
             .where(eq(bookmarkTexts.id, input.bookmarkId));
 
@@ -942,16 +961,33 @@ export const bookmarksAppRouter = router({
       }),
     )
     .query(async ({ input, ctx }) => {
+      const semanticTerms = getSemanticSearchTerms(input.text);
+      const searchMode = semanticTerms !== null ? "semantic" : input.searchMode;
+      if (semanticTerms && semanticTerms.length > MAX_SEMANTIC_SEARCH_TERMS) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: `Search by meaning supports up to ${MAX_SEMANTIC_SEARCH_TERMS} ideas at once`,
+        });
+      }
       addLogFields<"search.query">({
         "search.has_query": input.text.length > 0,
-        "search.mode": input.searchMode,
+        "search.mode": searchMode,
       });
       const limit = input.limit ?? DEFAULT_NUM_BOOKMARKS_PER_PAGE;
       const sortOrder = input.sortOrder || "relevance";
-      const parsedQuery = parseSearchQuery(input.text);
+      // Qualifiers apply to every idea in a broadened search, including the
+      // ownership filter below. Never pass shortcut markers to an embedder.
+      const parsedQuery = parseSearchQuery(
+        semanticTerms?.join(" ") ?? input.text,
+      );
+      const queryTexts = semanticTerms
+        ? semanticTerms
+            .map((term) => parseSearchQuery(term).text.trim())
+            .filter(Boolean)
+        : [parsedQuery.text];
 
       if (
-        input.searchMode !== "fts" &&
+        searchMode !== "fts" &&
         (!serverConfig.experimentalFeatures.semanticSearch ||
           !serverConfig.embedding.enableAutoIndexing)
       ) {
@@ -984,6 +1020,9 @@ export const bookmarksAppRouter = router({
       let hits: { id: string; score: number }[];
       let hasMore: boolean;
       let resultCount: number;
+      // Set in hybrid mode to the fused candidate pool, so the exact-first
+      // pass below can reorder the whole pool rather than one page of it.
+      let hybridPool: { id: string; score: number }[] | null = null;
 
       const fullTextSearch = async (limit: number, searchOffset?: number) => {
         const client = await getSearchClient();
@@ -1024,7 +1063,7 @@ export const bookmarksAppRouter = router({
         return fullTextPage(await fullTextSearch(limit, offset));
       };
 
-      if (input.searchMode === "fts") {
+      if (searchMode === "fts") {
         ({ hits, hasMore, resultCount } = fullTextPage(
           await fullTextSearch(limit, offset),
         ));
@@ -1037,7 +1076,7 @@ export const bookmarksAppRouter = router({
           embeddingClient: EmbeddingClientFactory.build(),
           vectorStoreClient: await getVectorStoreClient(),
         }))().catch((error: unknown) => {
-          if (input.searchMode === "semantic") {
+          if (searchMode === "semantic") {
             throw error;
           }
           semanticInfraError = error;
@@ -1046,7 +1085,7 @@ export const bookmarksAppRouter = router({
         const embeddingClient = semanticClients?.embeddingClient;
         const vectorStoreClient = semanticClients?.vectorStoreClient;
         if (!hasQueryText || !embeddingClient || !vectorStoreClient) {
-          if (input.searchMode === "semantic") {
+          if (searchMode === "semantic") {
             throw new TRPCError({
               code: "BAD_REQUEST",
               message: hasQueryText
@@ -1077,26 +1116,53 @@ export const bookmarksAppRouter = router({
 
           const semanticSearch = async (limit: number) => {
             const embeddingResponse =
-              await embeddingClient.generateEmbeddingFromText([
-                parsedQuery.text,
-              ]);
-            const vector = embeddingResponse.embeddings[0];
-            if (!vector) {
+              await embeddingClient.generateEmbeddingFromText(queryTexts);
+            if (
+              embeddingResponse.embeddings.length !== queryTexts.length ||
+              embeddingResponse.embeddings.some((vector) => !vector?.length)
+            ) {
               throw new TRPCError({
                 code: "INTERNAL_SERVER_ERROR",
                 message: "Embedding provider returned no query embedding",
               });
             }
-            return vectorStoreClient.search({
-              vector,
-              filter: vectorFilter,
-              limit,
-              rankingScoreThreshold: SEMANTIC_SCORE_THRESHOLD,
-            });
+            const responses = await Promise.all(
+              embeddingResponse.embeddings.map((vector) =>
+                vectorStoreClient.search({
+                  vector,
+                  filter: vectorFilter,
+                  limit,
+                  rankingScoreThreshold: SEMANTIC_SCORE_THRESHOLD,
+                }),
+              ),
+            );
+            if (responses.length === 1) return responses[0];
+            // OR semantics: retain each bookmark's strongest match across ideas.
+            // Scores come from the same model/store, so they share a scale.
+            const scores = new Map<string, number>();
+            for (const response of responses) {
+              for (const hit of response.hits) {
+                scores.set(
+                  hit.id,
+                  Math.max(scores.get(hit.id) ?? -Infinity, hit.score),
+                );
+              }
+            }
+            return {
+              hits: [...scores]
+                .map(([id, score]) => ({ id, score }))
+                .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id)),
+            };
           };
 
-          if (input.searchMode === "semantic") {
-            const semanticLimit = offset + limit + 1;
+          if (searchMode === "semantic") {
+            // A fixed pool for chained ideas prevents score ties entering on
+            // later pages from changing the ordering of previously seen hits.
+            // Single-idea search retains its existing expanding window.
+            const semanticLimit =
+              queryTexts.length > 1
+                ? HYBRID_CANDIDATES_PER_SOURCE
+                : offset + limit + 1;
             const semanticResp = await semanticSearch(semanticLimit);
             hits = semanticResp.hits.slice(offset, offset + limit);
             hasMore = semanticResp.hits.length > offset + limit;
@@ -1120,6 +1186,7 @@ export const bookmarksAppRouter = router({
                 ftsResult.value.hits,
                 semanticResult.value.hits,
               ]);
+              hybridPool = fusedHits;
               hits = fusedHits.slice(offset, offset + limit);
               hasMore = fusedHits.length > offset + limit;
               resultCount = fusedHits.length;
@@ -1132,13 +1199,48 @@ export const bookmarksAppRouter = router({
         "search.results_count": resultCount,
       });
 
+      // Exact hits first. Fusion ranks by agreement between the two sources,
+      // which can lift a semantic-only hit above one whose title literally
+      // contains the query word — the opposite of what the result list is
+      // meant to say. The partition is stable, so each group keeps its fused
+      // order, and it runs on the whole pool (not the page) to keep paging
+      // consistent across cursors.
+      if (hybridPool) {
+        const words = searchQueryWords(parsedQuery.text);
+        if (words.length > 0) {
+          const { bookmarks: candidates } = await Bookmark.loadMulti(ctx, {
+            ids: hybridPool.map((hit) => hit.id),
+            includeContent: false,
+            sortOrder: "desc",
+          });
+          const literals = new Set<string>();
+          for (const candidate of candidates) {
+            const bookmark = candidate.asZBookmark();
+            if (
+              textMatchesQueryWords(bookmark.title, words) ||
+              textMatchesQueryWords(bookmark.summary, words) ||
+              textMatchesQueryWords(bookmark.note, words)
+            ) {
+              literals.add(candidate.id);
+            }
+          }
+          hybridPool = [
+            ...hybridPool.filter((hit) => literals.has(hit.id)),
+            ...hybridPool.filter((hit) => !literals.has(hit.id)),
+          ];
+        }
+        hits = hybridPool.slice(offset, offset + limit);
+        hasMore = hybridPool.length > offset + limit;
+        resultCount = hybridPool.length;
+      }
+
       if (hits.length == 0) {
         return { bookmarks: [], nextCursor: null };
       }
-      const idToRank = hits.reduce<Record<string, number>>((acc, r) => {
-        acc[r.id] = r.score;
-        return acc;
-      }, {});
+      // Rank by position in `hits`, not by score: the hybrid pass may have
+      // deliberately reordered them (exact matches first), and scores from the
+      // two sources aren't comparable anyway.
+      const hitPositions = new Map(hits.map((hit, index) => [hit.id, index]));
 
       const { bookmarks: results } = await Bookmark.loadMulti(ctx, {
         ids: hits.map((h) => h.id),
@@ -1148,7 +1250,10 @@ export const bookmarksAppRouter = router({
 
       switch (true) {
         case sortOrder === "relevance":
-          results.sort((a, b) => idToRank[b.id] - idToRank[a.id]);
+          results.sort(
+            (a, b) =>
+              (hitPositions.get(a.id) ?? 0) - (hitPositions.get(b.id) ?? 0),
+          );
           break;
         case sortOrder === "desc":
           results.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
@@ -1225,6 +1330,15 @@ export const bookmarksAppRouter = router({
       return {
         bookmarks: res.bookmarks.map((b) => b.asZBookmark()),
         nextCursor: res.nextCursor,
+        // Only include when requested, and only when loadMulti actually
+        // produced them — never emit undefined-valued keys, so clients that
+        // don't opt in get a byte-identical payload.
+        ...(res.totalCount !== undefined && res.unsummarisedCount !== undefined
+          ? {
+              totalCount: res.totalCount,
+              unsummarisedCount: res.unsummarisedCount,
+            }
+          : {}),
       };
     }),
 
@@ -1254,6 +1368,14 @@ export const bookmarksAppRouter = router({
         const tagNames = tagIdentifiers.flatMap((t) =>
           t.tagName ? [t.tagName] : [],
         );
+        // Match tag names case-insensitively (e.g. "OSINT" == "osint") so
+        // we attach to an existing tag instead of missing it and forking
+        // a case-variant duplicate. Fetched in JS (not via SQL inArray)
+        // since we intentionally don't want the separator-collapsing
+        // behavior of the generated `normalizedName` column here.
+        const wantedKeys = new Set(
+          tagNames.map((n) => tagCaseInsensitiveKey(n)),
+        );
 
         // Fetch tag IDs in parallel
         const [byIds, byNames] = await Promise.all([
@@ -1268,14 +1390,14 @@ export const bookmarksAppRouter = router({
                   ),
                 )
             : Promise.resolve([]),
-          tagNames.length > 0
+          wantedKeys.size > 0
             ? ctx.db
                 .select({ id: bookmarkTags.id, name: bookmarkTags.name })
                 .from(bookmarkTags)
-                .where(
-                  and(
-                    eq(bookmarkTags.userId, ctx.user.id),
-                    inArray(bookmarkTags.name, tagNames),
+                .where(eq(bookmarkTags.userId, ctx.user.id))
+                .then((rows) =>
+                  rows.filter((r) =>
+                    wantedKeys.has(tagCaseInsensitiveKey(r.name)),
                   ),
                 )
             : Promise.resolve([]),
@@ -1303,18 +1425,43 @@ export const bookmarksAppRouter = router({
       }));
 
       {
-        // Create new tags
+        // Create new tags, skipping any that already exist under a
+        // case/separator-insensitive match (e.g. don't create "osint" if
+        // "OSINT" already exists) so we don't fork bookmark counts across
+        // near-duplicate tags.
         const toAddTagNames = normalizedAttachTags
           .flatMap((i) => (i.tagName ? [i.tagName] : []))
           .filter((n) => n.length > 0); // drop empty results
 
         if (toAddTagNames.length > 0) {
-          await ctx.db
-            .insert(bookmarkTags)
-            .values(
-              toAddTagNames.map((name) => ({ name, userId: ctx.user.id })),
-            )
-            .onConflictDoNothing();
+          const byKey = new Map<string, string>();
+          for (const name of toAddTagNames) {
+            const key = tagCaseInsensitiveKey(name);
+            if (!byKey.has(key)) {
+              byKey.set(key, name);
+            }
+          }
+
+          const existingTags = await ctx.db
+            .select({ name: bookmarkTags.name })
+            .from(bookmarkTags)
+            .where(eq(bookmarkTags.userId, ctx.user.id));
+          const existingKeys = new Set(
+            existingTags.map((t) => tagCaseInsensitiveKey(t.name)),
+          );
+
+          const namesToInsert = [...byKey.entries()]
+            .filter(([key]) => !existingKeys.has(key))
+            .map(([, name]) => name);
+
+          if (namesToInsert.length > 0) {
+            await ctx.db
+              .insert(bookmarkTags)
+              .values(
+                namesToInsert.map((name) => ({ name, userId: ctx.user.id })),
+              )
+              .onConflictDoNothing();
+          }
         }
       }
 
@@ -1332,7 +1479,9 @@ export const bookmarksAppRouter = router({
         const inputTag = normalizedAttachTags.find(
           (t) =>
             (t.tagId && t.tagId === fetchedTag.id) ||
-            (t.tagName && t.tagName === fetchedTag.name),
+            (t.tagName &&
+              tagCaseInsensitiveKey(t.tagName) ===
+                tagCaseInsensitiveKey(fetchedTag.name)),
         );
 
         if (inputTag) {

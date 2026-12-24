@@ -8,8 +8,53 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && cargo install monolith --locked
 
+################# Whisper.cpp Builder ##############
+# Speech recognition for video that carries no subtitle track — most notably
+# short-form (Reels, TikTok), where there is no caption track to fetch and the
+# spoken audio is the only description of the content that exists.
+#
+# Built from source because whisper.cpp publishes no official Linux binaries.
+# Statically linked (BUILD_SHARED_LIBS=OFF) so the runtime image needs a single
+# file rather than libwhisper/libggml and their transitive sonames.
+#
+# Only the ~2MB binary ships here; models do not. The useful ones run from
+# 75MB (base) to 3GB (large-v3), the right pick depends entirely on the host's
+# CPU budget, and baking one in would inflate every image for the majority of
+# deployments that leave ASR switched off. Mount a model and point
+# CRAWLER_ASR_MODEL at it. Nothing here runs unless CRAWLER_ASR_ENABLED is set.
+FROM debian:bookworm-slim AS whisper_builder
+
+# Pinned to a verified release tag rather than a moving HEAD, so this stage
+# doesn't silently pick up an upstream ggml-cpu regression between builds.
+ARG WHISPER_CPP_VERSION=v1.9.3
+ARG TARGETARCH
+
+RUN apt-get update \
+    && apt-get install --no-install-recommends -y \
+        build-essential \
+        cmake \
+        git \
+        ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && git clone --depth 1 --branch "${WHISPER_CPP_VERSION}" https://github.com/ggml-org/whisper.cpp /src \
+    && extra_args="" \
+    && if [ "${TARGETARCH}" = "arm64" ]; then \
+        extra_args="-DGGML_CPU_ARM_ARCH=armv8-a"; \
+    fi \
+    && cmake -B /src/build -S /src \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DBUILD_SHARED_LIBS=OFF \
+        -DWHISPER_BUILD_TESTS=OFF \
+        -DWHISPER_BUILD_SERVER=OFF \
+        -DGGML_NATIVE=OFF \
+        ${extra_args} \
+    && cmake --build /src/build --config Release -j"$(nproc)" \
+    && mkdir -p /out \
+    && cp /src/build/bin/whisper-cli /out/whisper-cli
+
 ################# Base Builder ##############
-FROM node:24-slim AS base
+# Replace with node:24-slim as soon as https://github.com/nodejs/node/pull/65042 is fixed and uploaded to Docker hub
+FROM node:24.18.1-slim AS base
 
 WORKDIR /app
 ENV PNPM_HOME="/pnpm"
@@ -75,7 +120,8 @@ RUN (cd apps/mcp && pnpm --config.verify-deps-before-run=false build)
 
 ################# The All-in-one builder ##############
 
-FROM node:24-slim AS aio_builder
+# Replace with node:24-slim as soon as https://github.com/nodejs/node/pull/65042 is fixed and uploaded to Docker hub
+FROM node:24.18.1-slim AS aio_builder
 LABEL org.opencontainers.image.source="https://github.com/karakeep-app/karakeep"
 WORKDIR /app
 
@@ -144,6 +190,10 @@ RUN echo "--js-runtimes node" > /etc/yt-dlp.conf
 # Copy monolith binary from builder
 COPY --from=monolith_builder /usr/local/cargo/bin/monolith /usr/local/bin/monolith
 
+# Copy the whisper.cpp CLI. Inert unless CRAWLER_ASR_ENABLED=true and
+# CRAWLER_ASR_MODEL points at a mounted model file.
+COPY --from=whisper_builder /out/whisper-cli /usr/local/bin/whisper-cli
+
 ######################
 # Prepare the web app
 ######################
@@ -202,7 +252,8 @@ ENV USING_LEGACY_SEPARATE_CONTAINERS=true
 
 ################# The cli ##############
 
-FROM node:24-slim AS cli
+# Replace with node:24-slim as soon as https://github.com/nodejs/node/pull/65042 is fixed and uploaded to Docker hub
+FROM node:24.18.1-slim AS cli
 LABEL org.opencontainers.image.source="https://github.com/karakeep-app/karakeep"
 WORKDIR /app
 
@@ -217,7 +268,8 @@ ENTRYPOINT ["node", "index.mjs"]
 
 ################# MCP server ##############
 
-FROM node:24-slim AS mcp
+# Replace with node:24-slim as soon as https://github.com/nodejs/node/pull/65042 is fixed and uploaded to Docker hub
+FROM node:24.18.1-slim AS mcp
 LABEL org.opencontainers.image.source="https://github.com/karakeep-app/karakeep"
 WORKDIR /app
 

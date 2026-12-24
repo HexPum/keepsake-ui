@@ -7,6 +7,7 @@ import {
   FavouritedActionIcon,
 } from "@/components/dashboard/bookmarks/icons";
 import { DenseRowOverflowMenu } from "@/components/dashboard/dense/DenseRowOverflowMenu";
+import { SummaryAspectText } from "@/components/dashboard/dense/SummaryAspectText";
 import { AssetContentSection } from "@/components/dashboard/preview/AssetContentSection";
 import AttachmentBox from "@/components/dashboard/preview/AttachmentBox";
 import HighlightsBox from "@/components/dashboard/preview/HighlightsBox";
@@ -15,7 +16,10 @@ import { NoteEditor } from "@/components/dashboard/preview/NoteEditor";
 import { TextContentSection } from "@/components/dashboard/preview/TextContentSection";
 import { FullPageSpinner } from "@/components/ui/full-page-spinner";
 import { useSession } from "@/lib/auth/client";
-import { getDenseRowTitle } from "@/lib/dense/bookmarkDisplay";
+import {
+  getDenseRowTitle,
+  shouldDefaultOpenContentDisclosure,
+} from "@/lib/dense/bookmarkDisplay";
 import {
   estimateReadingTimeMinutes,
   formatSavedAgo,
@@ -87,7 +91,18 @@ export function MobileBookmarkDetail({
   const api = useTRPC();
   const router = useRouter();
   const { data: session } = useSession();
-  const [contentOpen, setContentOpen] = useState(false);
+  // `null` = no explicit user choice yet, so the default below (open for
+  // note-type bookmarks, closed otherwise) applies. See the matching note in
+  // desktop's DenseBookmarkDetail.
+  const [contentOpenOverride, setContentOpenOverride] = useState<
+    boolean | null
+  >(null);
+  // Same null-means-"apply the default" convention as contentOpenOverride
+  // above — see the matching note in desktop's DenseBookmarkDetail.
+  const [noteOpenOverride, setNoteOpenOverride] = useState<boolean | null>(
+    null,
+  );
+  const [attachmentsOpen, setAttachmentsOpen] = useState(false);
   const handleBack = onBack ?? (() => router.back());
 
   const { data: bookmark } = useQuery(
@@ -113,6 +128,10 @@ export function MobileBookmarkDetail({
   const progressRef = useRef<HTMLDivElement>(null);
 
   const title = bookmark ? getDenseRowTitle(bookmark) : null;
+  // Hoisted above the word-reveal effect below, which needs it to wrap the
+  // rebuilt title in a link — bookmark is still possibly null this early
+  // (before the spinner early-return further down), same as `title` above.
+  const sourceUrl = bookmark ? getSourceUrl(bookmark) : null;
 
   // Scroll-linked progress rule — design's own onScroll/gsap.to, verbatim.
   useEffect(() => {
@@ -138,10 +157,24 @@ export function MobileBookmarkDetail({
   // whenever the title text itself changes (id or re-summarised title),
   // not on every render: unrelated re-renders with the same string leave
   // the JSX-rendered text child alone, so there's nothing to re-split.
+  //
+  // This imperatively rebuilds the h1's entire content, replacing whatever
+  // JSX rendered there — including the "title links to source" treatment
+  // below, so that has to be recreated here too: the words get appended
+  // into a freshly created <a> instead of straight into `t` whenever there's
+  // a source to link to.
   useEffect(() => {
     const t = titleRef.current;
     if (!t || !title) return;
     t.textContent = "";
+    const container = sourceUrl
+      ? Object.assign(document.createElement("a"), {
+          href: sourceUrl,
+          target: "_blank",
+          rel: "noreferrer",
+          className: "text-k-fg hover:text-k-fg-soft hover:underline",
+        })
+      : t;
     const words = title.split(" ");
     words.forEach((w, i) => {
       const outer = document.createElement("span");
@@ -151,15 +184,16 @@ export function MobileBookmarkDetail({
       inner.style.display = "inline-block";
       inner.textContent = w + (i < words.length - 1 ? " " : "");
       outer.appendChild(inner);
-      t.appendChild(outer);
+      container.appendChild(outer);
     });
+    if (container !== t) t.appendChild(container);
     gsap.from(t.querySelectorAll("span > span"), {
       yPercent: 110,
       duration: 0.7,
       stagger: 0.04,
       ease: "power4.out",
     });
-  }, [title]);
+  }, [title, sourceUrl]);
 
   if (!bookmark) {
     return (
@@ -169,8 +203,14 @@ export function MobileBookmarkDetail({
     );
   }
 
+  const contentOpen =
+    contentOpenOverride ??
+    shouldDefaultOpenContentDisclosure(bookmark.content.type);
+  // Collapsed unless there's an actual note to show — see the matching note
+  // in desktop's DenseBookmarkDetail.
+  const noteOpen = noteOpenOverride ?? !!bookmark.note?.trim();
+
   const isOwner = session?.user?.id === bookmark.userId;
-  const sourceUrl = getSourceUrl(bookmark);
   const domain = sourceUrl ? getDomainFromUrl(sourceUrl) : null;
   const isPendingSummary = bookmark.summarizationStatus === "pending";
   const { lead, keyPoints, trail } = parseSummary(bookmark.summary);
@@ -214,25 +254,7 @@ export function MobileBookmarkDetail({
           </span>
         )}
         <div className="ml-auto flex flex-none items-center gap-[15px]">
-          <button
-            type="button"
-            aria-label={bookmark.favourited ? "Unfavourite" : "Favourite"}
-            aria-pressed={bookmark.favourited}
-            disabled={!isOwner || isUpdating}
-            onClick={() =>
-              updateBookmark({
-                bookmarkId: bookmark.id,
-                favourited: !bookmark.favourited,
-              })
-            }
-            className="text-k-fg-muted disabled:opacity-50"
-          >
-            <FavouritedActionIcon
-              favourited={bookmark.favourited}
-              size={19}
-              strokeWidth={1.7}
-            />
-          </button>
+          {isOwner && <DenseRowOverflowMenu bookmark={bookmark} />}
           <button
             type="button"
             aria-label={bookmark.archived ? "Unarchive" : "Archive"}
@@ -252,7 +274,25 @@ export function MobileBookmarkDetail({
               strokeWidth={1.7}
             />
           </button>
-          {isOwner && <DenseRowOverflowMenu bookmark={bookmark} />}
+          <button
+            type="button"
+            aria-label={bookmark.favourited ? "Unfavourite" : "Favourite"}
+            aria-pressed={bookmark.favourited}
+            disabled={!isOwner || isUpdating}
+            onClick={() =>
+              updateBookmark({
+                bookmarkId: bookmark.id,
+                favourited: !bookmark.favourited,
+              })
+            }
+            className="text-k-fg-muted disabled:opacity-50"
+          >
+            <FavouritedActionIcon
+              favourited={bookmark.favourited}
+              size={19}
+              strokeWidth={1.7}
+            />
+          </button>
         </div>
       </div>
 
@@ -262,9 +302,20 @@ export function MobileBookmarkDetail({
       >
         <h1
           ref={titleRef}
-          className="text-k-fg text-[24px] font-semibold leading-[1.22] tracking-[-0.025em] [text-wrap:pretty]"
+          className="text-[24px] font-semibold leading-[1.22] tracking-[-0.025em] [text-wrap:pretty]"
         >
-          {title}
+          {sourceUrl ? (
+            <a
+              href={sourceUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="text-k-fg hover:text-k-fg-soft hover:underline"
+            >
+              {title}
+            </a>
+          ) : (
+            <span className="text-k-fg">{title}</span>
+          )}
         </h1>
 
         <div className="flex flex-wrap items-center gap-[9px] py-[12px] pb-[16px]">
@@ -301,7 +352,7 @@ export function MobileBookmarkDetail({
             </div>
           ) : lead ? (
             <p className="text-k-summary-strong text-[13.5px] leading-[1.65] [text-wrap:pretty]">
-              {lead}
+              <SummaryAspectText text={lead} />
             </p>
           ) : (
             <p className="text-k-fg-dim text-[13.5px] leading-[1.65]">
@@ -316,7 +367,7 @@ export function MobileBookmarkDetail({
                     {String(i + 1).padStart(2, "0")}
                   </span>
                   <span className="text-k-fg-muted text-[12.5px] leading-[1.55]">
-                    {point}
+                    <SummaryAspectText text={point} />
                   </span>
                 </div>
               ))}
@@ -326,29 +377,70 @@ export function MobileBookmarkDetail({
 
         {trail && (
           <p className="text-k-summary-strong pt-[18px] text-[14.5px] leading-[1.72] [text-wrap:pretty]">
-            {trail}
+            <SummaryAspectText text={trail} />
           </p>
         )}
 
-        <div className="border-k-border mt-[18px] flex flex-col gap-[9px] border-t pt-[16px]">
-          <p className={SECTION_LABEL}>Note</p>
-          <NoteEditor
-            bookmark={bookmark}
-            disabled={!isOwner}
-            className="border-k-border bg-k-surface-2 text-k-fg-muted placeholder:text-k-fg-dim min-h-[4.5rem] rounded-[8px] text-[13px] leading-[1.5]"
-          />
-        </div>
+        {/* Note/Attachments/Highlights are utility disclosures, not
+            primary content — grouped with their own tighter rhythm
+            (gap-[10px]) instead of mt-[18px], so two collapsed one-line
+            headers don't read as far apart as full content blocks. Same
+            treatment as desktop's DenseBookmarkDetail. */}
+        <div className="border-k-border mt-[18px] flex flex-col gap-[10px] border-t pt-[16px]">
+          <div className="flex flex-col gap-[9px]">
+            <button
+              type="button"
+              aria-expanded={noteOpen}
+              onClick={() => setNoteOpenOverride(!noteOpen)}
+              className={cn(SECTION_LABEL, "flex items-center gap-[8px]")}
+            >
+              <ChevronRight
+                size={12}
+                className={cn("transition-transform", noteOpen && "rotate-90")}
+              />
+              Note
+            </button>
+            {noteOpen && (
+              <NoteEditor
+                bookmark={bookmark}
+                disabled={!isOwner}
+                className="border-k-border bg-k-surface-2 text-k-fg-muted placeholder:text-k-fg-dim min-h-[4.5rem] rounded-[8px] text-[13px] leading-[1.5]"
+              />
+            )}
+          </div>
 
-        <div className="mt-[18px] flex flex-col gap-[18px]">
-          <AttachmentBox bookmark={bookmark} readOnly={!isOwner} />
+          <div className="flex flex-col gap-[9px]">
+            <button
+              type="button"
+              aria-expanded={attachmentsOpen}
+              onClick={() => setAttachmentsOpen((open) => !open)}
+              className={cn(SECTION_LABEL, "flex items-center gap-[8px]")}
+            >
+              <ChevronRight
+                size={12}
+                className={cn(
+                  "transition-transform",
+                  attachmentsOpen && "rotate-90",
+                )}
+              />
+              Attachments
+            </button>
+            {attachmentsOpen && (
+              <AttachmentBox bookmark={bookmark} readOnly={!isOwner} headless />
+            )}
+          </div>
+
           <HighlightsBox bookmarkId={bookmark.id} readOnly={!isOwner} />
         </div>
 
-        <div className="border-k-border mt-[18px] border-t">
+        {/* mt-[10px] rather than the old 18: matches the tighter rhythm of
+            the group above instead of the section-level spacing used
+            elsewhere on this page. */}
+        <div className="border-k-border mt-[10px] border-t">
           <button
             type="button"
             aria-expanded={contentOpen}
-            onClick={() => setContentOpen((open) => !open)}
+            onClick={() => setContentOpenOverride(!contentOpen)}
             className="font-k-mono text-k-fg-dim flex w-full items-center gap-[8px] py-[14px] text-[10px] font-medium uppercase tracking-[0.08em]"
           >
             <ChevronRight
