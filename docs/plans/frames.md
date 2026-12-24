@@ -1,0 +1,202 @@
+# Build plan: Frames
+
+Status: approved for implementation. Contracts in sections 3 to 5 are frozen:
+implementers follow them, and report a problem instead of redesigning.
+
+## 0. What Frames is
+
+**Assumption, stated once.** No written spec uses the word "frames". This plan
+builds the image-led view that `CONTEXT.md` defines (there called "Gallery"),
+under the UI name **Frames**, together with everything the glossary attaches to
+it: Physical Object, Object Profile, Representative Image, Shop URL and
+Notification Inbox. Read `CONTEXT.md` first. Its vocabulary is binding.
+
+Frames shows the Physical Objects a person saved as images alone. It is a second
+way of looking at the same Files, not a separate collection.
+
+## 1. Product rules
+
+1. Frames shows only non-archived, own Files that are Physical Objects **and**
+   have a Representative Image. No placeholder tiles.
+2. A tile renders no visible text. The File's title is the link's accessible name.
+3. Clicking a tile opens the normal detail read-out (`/dashboard/preview/[id]`,
+   intercepted as a modal).
+4. A vision model decides whether a File is a Physical Object. The person can
+   override it either way in the detail read-out. **The override always wins**
+   and is never overwritten by a later job.
+5. The Object Profile feeds full-text and semantic search. It is never rendered.
+6. Representative Image, first match wins:
+   1. the image the person chose;
+   2. for an image File: the image itself;
+   3. for a link: the stored banner image (`AssetTypes.LINK_BANNER_IMAGE`);
+   4. for a link without a stored banner: the crawled external `imageUrl`.
+
+   2 to 4 are "automatic" and are skipped if the model said the image does not
+   show the object (`imageShowsObject === false`). A page screenshot is never one.
+7. Shop URL: the person's value wins. Otherwise the File's own URL if the model
+   says that page is a shop page for the object. The model never invents a URL.
+8. Notification Inbox lists, for non-archived Files: Physical Objects with no
+   Representative Image, Physical Objects with no Shop URL, and links whose
+   crawl failed. Entries disappear once fixed, and can be dismissed.
+9. Files that existed before the feature are covered by an explicit
+   "Scan library" action, never by an automatic mass job.
+10. Text Files are never classified automatically, but can be marked by hand.
+
+## 2. Out of scope
+
+REST/OpenAPI/SDK/CLI/MCP, the Expo app, browser extension, shared lists (Frames
+is own Files only), price tracking, web search for shop pages or images, search
+or filters inside Frames, light theme.
+
+## 3. Data model (`packages/db/schema.ts`, one migration)
+
+New tables only; upstream tables stay untouched so fork syncs stay cheap.
+
+`physicalObjects`
+| column | type |
+|---|---|
+| `bookmarkId` | text PK, FK bookmarks, cascade |
+| `userId` | text not null, FK users, cascade, indexed |
+| `status` | enum `pending` `success` `failure` `skipped`, not null, default `pending` |
+| `detected` | boolean null: the model's verdict |
+| `override` | boolean null: the person's verdict |
+| `imageShowsObject` | boolean null |
+| `profile` | json null, `ZObjectProfile` |
+| `representativeImageAssetId` | text null, FK assets, **set null** |
+| `detectedShopUrl` | text null |
+| `shopUrl` | text null: the person's value |
+| `createdAt`, `modifiedAt` | the usual helpers |
+
+Effective verdict: `COALESCE(override, detected, false)`.
+Effective Shop URL: `shopUrl ?? detectedShopUrl`.
+
+`dismissedNotices`: `userId` FK cascade, `bookmarkId` FK cascade, `kind` enum
+`missing_image` `missing_shop_url` `failed_crawl`, `createdAt`;
+PK (`bookmarkId`, `kind`), index on `userId`.
+
+## 4. Shared types (`packages/shared/types/frames.ts`)
+
+```ts
+zObjectProfileSchema = { category: string|null, brand: string|null,
+  colours: string[], materials: string[], form: string|null, features: string[] }
+zNoticeKindSchema = enum("missing_image","missing_shop_url","failed_crawl")
+zFrameSchema = { bookmarkId, title: string|null, createdAt: Date,
+  imageAssetId: string|null, imageUrl: string|null }   // exactly one is set
+zPhysicalObjectSchema = { bookmarkId, status: enum|null, isPhysicalObject: boolean,
+  isOverridden: boolean, imageAssetId: string|null, imageUrl: string|null,
+  hasChosenImage: boolean, shopUrl: string|null, isShopUrlOverridden: boolean }
+zNoticeSchema = { kind, bookmarkId, title: string|null, url: string|null, createdAt: Date }
+```
+
+The profile is deliberately absent from every client-facing schema (rule 5).
+Also export a pure `objectProfileToSearchText(profile): string|null`.
+
+## 5. API (tRPC only, `createScopedAuthedProcedure("bookmarks")`)
+
+Logic in `models/frames.repo.ts` + `frames.service.ts` and `notices.*`, following
+the `highlights` split. All rules are enforced **in SQL before pagination**.
+
+`frames`
+- `list({cursor?: zCursorV2, limit = 40 (max 100), sortOrder = "desc"})` to `{frames, nextCursor}`
+- `get({bookmarkId})` to `zPhysicalObject`; a File with no row gives `status: null`, `isPhysicalObject: false`
+- `update({bookmarkId, isPhysicalObject?: boolean, shopUrl?: string|null, representativeImageAssetId?: string|null})` to `zPhysicalObject`
+  - `null` clears the person's value and returns to the automatic one
+  - `shopUrl` uses `zBookmarkUrlSchema` (http/https only)
+  - the asset must belong to the caller **and** be attached to this File **and** have an `image/*` content type, else BAD_REQUEST
+  - marking a link or image File as an object with no profile enqueues an `object` job
+- `stats()` to `{total, unscanned, pending}`
+- `scanLibrary()` to `{enqueued}`: own non-archived link/image Files with no row or `failure`; inserts `pending` rows; low priority; idempotent while pending. When object detection is unavailable: PRECONDITION_FAILED, and no rows are written.
+
+`notices`
+- `list({cursor?, limit = 30})` to `{notices, nextCursor}`; `count()` to `{count}`
+- `dismiss({bookmarkId, kind})`; `dismissAll()`
+
+Mutations check ownership. Changing the verdict, or anything else that alters
+search text, triggers a reindex. `recrawlBookmark` clears that File's
+`failed_crawl` dismissal so a new failure is reported again.
+
+## 6. Workers
+
+- `zOpenAIRequestSchema.type` gains `"object"`. Audit every consumer of that enum.
+- Config `INFERENCE_ENABLE_OBJECT_DETECTION`, default `true`, documented, exposed
+  in the client config next to auto-tagging.
+- New `inference/objectDetection.ts`, modelled on `tagging.ts`. Input: the
+  automatic image, or the chosen one if set, plus title, description and URL as
+  context. With a stored non-GIF image use `inferFromImage`; otherwise
+  `inferFromText`, and then `profile` and `imageShowsObject` stay null, because a
+  profile is derived from an image. No content at all: `skipped`.
+- Strict zod response schema; parse with `parseJsonFromLLMResponse`. Page content
+  is untrusted input: delimit it in the prompt. `detectedShopUrl` is only ever the
+  File's own URL, set from a boolean `isShopPage`.
+- Upsert must not touch `override`, `shopUrl` or `representativeImageAssetId`.
+- `attemptMarkStatus` handles `object` on `physicalObjects.status` and must never
+  touch tagging or summarisation status. `skipped` does not erase an old verdict.
+- After success: `triggerSearchReindex`, and if embeddings are on, re-embed with
+  `runTaggingOnComplete: false`. No job loops.
+- Enqueue from the post-crawl step (respecting `runInference`) and from asset
+  preprocessing for images, only while the feature is enabled.
+- `searchWorker` appends the profile text to `metadata`; `embeddingsWorker` adds
+  an `Object:` line. Only for effective Physical Objects.
+
+## 7. Web
+
+- `/dashboard/frames`: `components/dashboard/dense/frames/FramesView.tsx`. Header
+  like the other dense views (uppercase label, mono meta line with the count).
+  Masonry (`react-masonry-css` is already a dependency), natural aspect ratios,
+  12px radius, 1px `--k-border`, no shadows, accent focus ring. Infinite scroll.
+  A tile whose image fails to load is removed from view, not shown broken.
+  States: loading, error with retry, empty with an explanation and Scan library.
+  "Scan library" also appears in the header while files are unscanned, with progress.
+- Sidebar and rail entry "Frames" below Files; reachable on mobile too.
+- Detail read-out, desktop **and** mobile: a compact "Object" block. Toggle for
+  Physical Object; when on: image (choose among attached images, upload, reset
+  to automatic), Shop URL (open, edit, reset). Never show the profile.
+- Notification Inbox: `/dashboard/notifications`, reached from the profile menu,
+  with a count there and a small dot on the profile icon. Each entry opens the
+  File, offers its fix (recrawl for failed crawls) and can be dismissed.
+- Strings through i18n, at least `en` and `de`. Design tokens from
+  `design/README.md` only. External images follow the existing pattern.
+
+## 8. Work packages
+
+| WP | Owner | Files | Needs |
+|---|---|---|---|
+| A | Sonnet coder | `packages/db`, `packages/shared`, `packages/shared-server`, `packages/trpc` + tests | none |
+| B | Sonnet coder | `apps/workers`, configuration docs + tests | A |
+| C | Sonnet coder | Frames route and view, navigation + tests | A |
+| D | Sonnet coder | detail Object block, Notification Inbox, profile menu + tests | A |
+
+B, C and D run in parallel in separate worktrees. Shared hot spot: the locale
+files, where C only touches the `frames` namespace, D only `notices` and `object`.
+
+## 9. Test loop
+
+After integration, independent Sonnet testers who wrote none of the code:
+
+- **T1** reviews backend and workers against sections 1 and 3 to 6.
+- **T2** drives the real app in a headless browser: real web and workers
+  processes, a throwaway database, a fake inference server.
+- **T3** reviews the web code against sections 1 and 7, including accessibility.
+
+Findings go back to a coder, then the affected testers run again. The loop ends
+when no tester has an open correctness finding and preflight and all runnable
+suites pass.
+
+## 10. Acceptance checklist
+
+1. Saving a link to a product makes it appear in Frames with its image.
+2. Saving an article does not.
+3. An uploaded photo of an object appears; a GIF does not break the job.
+4. Overriding either way takes effect and survives a re-crawl.
+5. An object without an image is absent from Frames and present in the Inbox;
+   adding an image reverses both.
+6. Deleting the chosen image falls back to the automatic one.
+7. A Shop URL can be set, opened and reset; `javascript:` URLs are refused.
+8. Searching for a profile attribute (such as a colour) finds the File.
+9. Scan library covers old Files and can be clicked twice safely.
+10. With no inference provider: nothing breaks, manual marking works, and Scan
+    library explains why it is unavailable.
+11. A failed crawl is reported, can be dismissed, and is reported again if a
+    recrawl fails.
+12. User B can neither see nor change anything of user A.
+13. Works at phone width and by keyboard.

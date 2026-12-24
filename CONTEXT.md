@@ -26,12 +26,12 @@ _Avoid_: Product link, buy link, source
 
 ## Views
 
-**Gallery**:
-The view that shows Physical Objects as images alone, with no title, summary, or any other text. A second way of looking at the same Files, not a separate collection.
-_Avoid_: Moodboard, board, shop, pinboard
+**Frames**:
+The view (earlier called the Gallery) that shows Physical Objects as images alone, with no title, summary, or any other text. A second way of looking at the same Files, not a separate collection.
+_Avoid_: Gallery, moodboard, board, shop, pinboard
 
-**Gallery Item**:
-A Physical Object that has a Representative Image and is therefore visible in the Gallery. One without an image is absent from the Gallery rather than shown as a placeholder.
+**Frame**:
+A Physical Object that has a Representative Image and is therefore visible in Frames. One without an image is absent from Frames rather than shown as a placeholder.
 _Avoid_: Pin, card, product card
 
 **Notification Inbox**:
