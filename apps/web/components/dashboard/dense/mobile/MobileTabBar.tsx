@@ -62,6 +62,7 @@ export function MobileTabBar({
       icon: <List size={21} strokeWidth={1.7} />,
       active:
         pathname.startsWith("/dashboard/lists") ||
+        pathname.startsWith("/dashboard/frames") ||
         pathname.startsWith("/dashboard/tags"),
     },
     {

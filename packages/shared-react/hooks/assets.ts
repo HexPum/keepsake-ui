@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 import { useTRPC } from "../trpc";
+import { invalidateFramesQueries } from "./frames-invalidation";
 
 type TRPCApi = ReturnType<typeof useTRPC>;
 
@@ -21,6 +22,7 @@ export function useAttachBookmarkAsset(
           api.bookmarks.getBookmark.queryFilter({ bookmarkId: req.bookmarkId }),
         );
         queryClient.invalidateQueries(api.assets.list.pathFilter());
+        invalidateFramesQueries(queryClient, api);
         return opts?.onSuccess?.(res, req, meta, context);
       },
     }),
@@ -44,6 +46,7 @@ export function useReplaceBookmarkAsset(
           api.bookmarks.getBookmark.queryFilter({ bookmarkId: req.bookmarkId }),
         );
         queryClient.invalidateQueries(api.assets.list.pathFilter());
+        invalidateFramesQueries(queryClient, api);
         return opts?.onSuccess?.(res, req, meta, context);
       },
     }),
@@ -67,6 +70,7 @@ export function useDetachBookmarkAsset(
           api.bookmarks.getBookmark.queryFilter({ bookmarkId: req.bookmarkId }),
         );
         queryClient.invalidateQueries(api.assets.list.pathFilter());
+        invalidateFramesQueries(queryClient, api);
         return opts?.onSuccess?.(res, req, meta, context);
       },
     }),

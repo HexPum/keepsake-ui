@@ -4,6 +4,7 @@ import { getBookmarkRefreshInterval } from "@karakeep/shared/utils/bookmarkUtils
 
 import { useTRPC } from "../trpc";
 import { useBookmarkGridContext } from "./bookmark-grid-context";
+import { invalidateFramesQueries } from "./frames-invalidation";
 import { useAddBookmarkToList } from "./lists";
 import { scheduleInvalidateQueries } from "./query-invalidation";
 
@@ -42,6 +43,7 @@ export function useCreateBookmark(
           api.bookmarks.searchBookmarks.pathFilter(),
         );
         queryClient.invalidateQueries(api.lists.stats.pathFilter());
+        invalidateFramesQueries(queryClient, api);
         return opts?.onSuccess?.(res, req, meta, context);
       },
     }),
@@ -64,6 +66,7 @@ export function useCreateBookmarkWithPostHook(
         queryClient.invalidateQueries(
           api.bookmarks.searchBookmarks.pathFilter(),
         );
+        invalidateFramesQueries(queryClient, api);
         await postCreationCB(res.id);
         return opts?.onSuccess?.(res, req, meta, context);
       },
@@ -94,6 +97,7 @@ export function useDeleteBookmark(
           api.bookmarks.getBookmark.queryFilter({ bookmarkId: req.bookmarkId }),
         );
         scheduleInvalidateQueries(queryClient, api.lists.stats.pathFilter());
+        invalidateFramesQueries(queryClient, api);
         return opts?.onSuccess?.(res, req, meta, context);
       },
     }),
@@ -123,6 +127,7 @@ export function useUpdateBookmark(
           api.bookmarks.getBookmark.queryFilter({ bookmarkId: req.bookmarkId }),
         );
         scheduleInvalidateQueries(queryClient, api.lists.stats.pathFilter());
+        invalidateFramesQueries(queryClient, api);
         return opts?.onSuccess?.(res, req, meta, context);
       },
     }),
@@ -167,6 +172,7 @@ export function useRecrawlBookmark(
         queryClient.invalidateQueries(
           api.bookmarks.getBookmark.queryFilter({ bookmarkId: req.bookmarkId }),
         );
+        invalidateFramesQueries(queryClient, api);
         return opts?.onSuccess?.(res, req, meta, context);
       },
     }),
