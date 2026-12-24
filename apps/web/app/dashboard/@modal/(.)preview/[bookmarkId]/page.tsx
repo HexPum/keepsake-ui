@@ -68,6 +68,12 @@ export default function BookmarkPreviewPage(props: {
         className="border-k-border bg-k-bg flex h-[86%] max-w-[700px] flex-col overflow-hidden rounded-xl p-0"
         hideCloseBtn={true}
         onOpenAutoFocus={(e) => e.preventDefault()}
+        // Escape in an inline editor cancels the edit, not the whole modal
+        onEscapeKeyDown={(e) => {
+          if ((e.target as Element | null)?.closest?.("[data-escape-local]")) {
+            e.preventDefault();
+          }
+        }}
       >
         {/* Inside DialogContent, not beside it: Radix only mounts the content
         while the dialog is open, so a header placed outside stayed in the DOM

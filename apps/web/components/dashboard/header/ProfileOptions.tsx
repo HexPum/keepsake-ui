@@ -14,11 +14,13 @@ import {
 import { Separator } from "@/components/ui/separator";
 import { UserAvatar } from "@/components/ui/user-avatar";
 import { useSession } from "@/lib/auth/client";
+import { useNoticeCount } from "@/lib/hooks/useNoticeCount";
 import { useTranslation } from "@/lib/i18n/client";
 import { useInBookmarkGridStore } from "@/lib/store/useInBookmarkGridStore";
 import { useKeyboardNavigationStore } from "@/lib/store/useKeyboardNavigationStore";
 import { cn } from "@/lib/utils";
 import {
+  Bell,
   BookOpen,
   Keyboard,
   LogOut,
@@ -79,6 +81,7 @@ export default function SidebarProfileOptions({
   const { data: session } = useSession();
   const { data: whoami } = useWhoAmI();
   const router = useRouter();
+  const { count: noticeCount, refetch: refetchNoticeCount } = useNoticeCount();
   const inBookmarkGrid = useInBookmarkGridStore(
     (state) => state.inBookmarkGrid,
   );
@@ -91,14 +94,32 @@ export default function SidebarProfileOptions({
 
   if (!session) return redirect("/");
 
+  // The dot is only visual, so the trigger's name carries the same fact
+  const triggerLabel =
+    noticeCount > 0
+      ? t("notices.profile_label", { count: noticeCount })
+      : t("settings.user_settings");
+  const dot = noticeCount > 0 && (
+    <span
+      aria-hidden
+      data-testid="notice-dot"
+      // Falls back for the non-dense header, which has no --k-accent
+      className="absolute right-0 top-0 size-[6px] rounded-full bg-[var(--k-accent,hsl(var(--primary)))]"
+    />
+  );
+
   return (
-    <DropdownMenu>
+    <DropdownMenu
+      onOpenChange={(open) => {
+        if (open) void refetchNoticeCount();
+      }}
+    >
       <DropdownMenuTrigger asChild>
         {iconOnly ? (
           <button
             type="button"
-            aria-label={t("settings.user_settings")}
-            className="flex size-full items-center justify-center text-current"
+            aria-label={triggerLabel}
+            className="relative flex size-full items-center justify-center text-current"
           >
             {/* Rendered smaller than the wrapper box (not `size-full`):
                 UserCircle's outer ring is a stroked circle whose painted
@@ -118,10 +139,12 @@ export default function SidebarProfileOptions({
                 here rather than the initial 85% guess (fix #7), which
                 still read a shade large next to the nav icons. */}
             <UserCircle className="size-[76%]" strokeWidth={1.75} />
+            {dot}
           </button>
         ) : (
           <Button
-            className="border-new-gray-200 aspect-square rounded-full border-4 bg-black p-0 text-white"
+            aria-label={triggerLabel}
+            className="border-new-gray-200 relative aspect-square rounded-full border-4 bg-black p-0 text-white"
             variant="ghost"
           >
             <UserAvatar
@@ -129,6 +152,7 @@ export default function SidebarProfileOptions({
               name={session.user.name}
               className="h-full w-full rounded-full"
             />
+            {dot}
           </Button>
         )}
       </DropdownMenuTrigger>
@@ -183,6 +207,17 @@ export default function SidebarProfileOptions({
           </DropdownMenuItem>
         )}
         <Separator className={cn("my-2", dense && "bg-k-border")} />
+        <DropdownMenuItem asChild>
+          <Link href="/dashboard/notifications">
+            <Bell className="mr-2 size-4" />
+            {t("notices.title")}
+            {noticeCount > 0 && (
+              <span className="font-k-mono ml-auto pl-2 text-xs">
+                {noticeCount}
+              </span>
+            )}
+          </Link>
+        </DropdownMenuItem>
         <DropdownMenuItem asChild>
           <Link href="/dashboard/cleanups">
             <Paintbrush className="mr-2 size-4" />

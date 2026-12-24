@@ -21,6 +21,8 @@ export function DenseConfirmDialog({
   title,
   description,
   confirmLabel = "Delete",
+  cancelLabel = "Cancel",
+  pendingLabel = "Working…",
   pending = false,
   onConfirm,
   onOpenChange,
@@ -29,6 +31,8 @@ export function DenseConfirmDialog({
   title: string;
   description: string;
   confirmLabel?: string;
+  cancelLabel?: string;
+  pendingLabel?: string;
   pending?: boolean;
   onConfirm: () => void;
   onOpenChange: (open: boolean) => void;
@@ -51,7 +55,7 @@ export function DenseConfirmDialog({
             onClick={() => onOpenChange(false)}
             className="border-k-border text-k-fg-muted hover:bg-k-surface-2 rounded-[7px] border px-[12px] py-[6px] text-[12.5px] disabled:opacity-50"
           >
-            Cancel
+            {cancelLabel}
           </button>
           <button
             type="button"
@@ -59,7 +63,7 @@ export function DenseConfirmDialog({
             onClick={onConfirm}
             className="rounded-[7px] bg-destructive px-[12px] py-[6px] text-[12.5px] text-destructive-foreground disabled:opacity-50"
           >
-            {pending ? "Working…" : confirmLabel}
+            {pending ? pendingLabel : confirmLabel}
           </button>
         </DialogFooter>
       </DialogContent>
