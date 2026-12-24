@@ -14,6 +14,7 @@ import {
   ChevronDown,
   FolderClosed,
   Hash,
+  Images,
   Inbox,
   MessageCircle,
   PanelLeftClose,
@@ -279,6 +280,11 @@ export default function DenseSidebar({
       href: "/dashboard/bookmarks",
       label: "Files",
       icon: <Inbox size={15} strokeWidth={1.75} />,
+    },
+    {
+      href: "/dashboard/frames",
+      label: "Frames",
+      icon: <Images size={15} strokeWidth={1.75} />,
     },
     {
       href: "/dashboard/favourites",

@@ -1193,5 +1193,22 @@
     "deselect_all": "Deselect all",
     "show_help": "Show keyboard shortcuts",
     "focus_search_alt": "Focus search"
+  },
+  "frames": {
+    "title": "Frames",
+    "count_one": "{{count}} frame",
+    "count_other": "{{count}} frames",
+    "scanning_one": "scanning {{count}} file…",
+    "scanning_other": "scanning {{count}} files…",
+    "scan_library": "Scan library",
+    "scan_unavailable": "Automatic scanning is unavailable on this server. You can still mark a File as a physical object by hand in its detail view.",
+    "scan_failed": "The scan could not be started. Please try again.",
+    "nothing_to_scan": "There is nothing new to scan.",
+    "loading": "Loading Frames",
+    "load_error": "Frames could not be loaded.",
+    "retry": "Try again",
+    "untitled": "Untitled File",
+    "empty_title": "No frames yet",
+    "empty_description": "Frames shows the physical things you saved, as images alone. A File appears here once it is recognised as a physical object and has a picture."
   }
 }

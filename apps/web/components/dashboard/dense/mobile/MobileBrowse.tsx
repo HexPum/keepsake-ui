@@ -4,6 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { EditListModal } from "@/components/dashboard/lists/EditListModal";
 import { useQuery } from "@tanstack/react-query";
+import { ChevronRight, Images } from "lucide-react";
 
 import { useBookmarkLists } from "@karakeep/shared-react/hooks/lists";
 import { useTRPC } from "@karakeep/shared-react/trpc";
@@ -48,6 +49,46 @@ export function MobileBrowse() {
 
   return (
     <div style={{ padding: "16px 0 0", animation: "fadeIn 0.2s ease" }}>
+      {/* The other way of browsing: Files as images. No tab of its own, so
+          this is where it is reached from on a phone. */}
+      <Link
+        href="/dashboard/frames"
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 14,
+          padding: "16px 20px",
+          marginBottom: 18,
+          borderTop: "1px solid var(--k-border)",
+          borderBottom: "1px solid var(--k-border)",
+          textDecoration: "none",
+          color: "inherit",
+        }}
+      >
+        <Images
+          aria-hidden
+          size={14}
+          strokeWidth={1.75}
+          style={{ color: "var(--k-accent)", flexShrink: 0 }}
+        />
+        <span
+          style={{
+            fontFamily: 'var(--font-k-mono), "IBM Plex Mono", monospace',
+            fontSize: 14,
+            color: "var(--k-fg)",
+            flex: 1,
+          }}
+        >
+          Frames
+        </span>
+        <ChevronRight
+          aria-hidden
+          size={14}
+          strokeWidth={1.6}
+          style={{ color: "var(--k-fg-dim)" }}
+        />
+      </Link>
+
       <div
         style={{
           display: "flex",
