@@ -207,3 +207,23 @@ suites pass.
     recrawl fails.
 12. User B can neither see nor change anything of user A.
 13. Works at phone width and by keyboard.
+
+## 11. Progress and handover
+
+- [x] WP A backend, WP B workers, WP C Frames view, WP D Object block and inbox:
+  implemented and merged into `claude/eloquent-brown-0zgzyk`.
+- [ ] Test loop (section 9): **not started**. Nothing has run in a browser, against
+  a live queue or against Meilisearch yet.
+
+Open points for the testers:
+- T1: OpenAI strict structured output accepts the response schema; the follow-up
+  job after an image change during a run cannot loop; crawler enqueue is untested.
+- T2: all of section 10; Escape in the Shop URL field inside the modal; focus after
+  closing the modal from the inbox; upload flow; mobile layouts; polling stops.
+- T3: `invalidateFramesQueries` (shared-react) and `useInvalidateObjects` (web) do
+  the same job, consolidate; polling never ends if `pending` never drains (workers
+  stopped); no rendered tests for the inbox and `ProfileOptions`.
+
+Run checks with limited parallelism, or the machine runs out of memory:
+`pnpm exec turbo run --no-daemon typecheck lint format --concurrency=2` and
+`vitest run --maxWorkers=2`. The `e2e_tests` and `plugins` suites need Docker.
