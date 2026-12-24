@@ -8,6 +8,7 @@ import {
 } from "@/components/dashboard/bookmarks/icons";
 import { DenseRowOverflowMenu } from "@/components/dashboard/dense/DenseRowOverflowMenu";
 import { DenseManageListsDialog } from "@/components/dashboard/dense/lists/DenseManageListsDialog";
+import { ObjectBlock } from "@/components/dashboard/dense/object/ObjectBlock";
 import { SummaryAspectText } from "@/components/dashboard/dense/SummaryAspectText";
 import { AssetContentSection } from "@/components/dashboard/preview/AssetContentSection";
 import AttachmentBox from "@/components/dashboard/preview/AttachmentBox";
@@ -426,6 +427,8 @@ export default function DenseBookmarkDetail({
               </div>
             )}
           </div>
+
+          {isOwner && <ObjectBlock key={bookmark.id} bookmark={bookmark} />}
 
           {/* Note/Attachments/Highlights are utility disclosures, not
               primary content — grouped with their own tighter rhythm

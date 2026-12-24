@@ -7,6 +7,7 @@ import {
   FavouritedActionIcon,
 } from "@/components/dashboard/bookmarks/icons";
 import { DenseRowOverflowMenu } from "@/components/dashboard/dense/DenseRowOverflowMenu";
+import { ObjectBlock } from "@/components/dashboard/dense/object/ObjectBlock";
 import { SummaryAspectText } from "@/components/dashboard/dense/SummaryAspectText";
 import { AssetContentSection } from "@/components/dashboard/preview/AssetContentSection";
 import AttachmentBox from "@/components/dashboard/preview/AttachmentBox";
@@ -379,6 +380,12 @@ export function MobileBookmarkDetail({
           <p className="text-k-summary-strong pt-[18px] text-[14.5px] leading-[1.72] [text-wrap:pretty]">
             <SummaryAspectText text={trail} />
           </p>
+        )}
+
+        {isOwner && (
+          <div className="border-k-border mt-[18px] border-t pt-[16px]">
+            <ObjectBlock key={bookmark.id} bookmark={bookmark} />
+          </div>
         )}
 
         {/* Note/Attachments/Highlights are utility disclosures, not

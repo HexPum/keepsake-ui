@@ -2,6 +2,8 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useNoticeCount } from "@/lib/hooks/useNoticeCount";
+import { useTranslation } from "@/lib/i18n/client";
 import { cn } from "@/lib/utils";
 import { List, Plus, Search, Settings, Star } from "lucide-react";
 
@@ -33,6 +35,8 @@ export function MobileTabBar({
   onCapture: () => void;
 }) {
   const pathname = usePathname();
+  const { t } = useTranslation();
+  const { count: noticeCount } = useNoticeCount();
 
   // Phase 1 (this component): Browse and Settings route to the closest
   // existing pages until their dedicated mobile screens land (browse in a
@@ -45,6 +49,8 @@ export function MobileTabBar({
     label: string;
     icon: React.ReactNode;
     active: boolean;
+    /** Marks the tab with a dot; read out to screen readers */
+    notice?: string;
   }[] = [
     {
       key: "search",
@@ -78,6 +84,11 @@ export function MobileTabBar({
       label: "settings",
       icon: <Settings size={21} strokeWidth={1.7} />,
       active: pathname.startsWith("/settings"),
+      // The notification inbox is reached through the settings navigation
+      notice:
+        noticeCount > 0
+          ? t("notices.open_count", { count: noticeCount })
+          : undefined,
     },
   ];
 
@@ -116,18 +127,33 @@ export function MobileTabBar({
 function TabLink({
   item,
 }: {
-  item: { href: string; label: string; icon: React.ReactNode; active: boolean };
+  item: {
+    href: string;
+    label: string;
+    icon: React.ReactNode;
+    active: boolean;
+    notice?: string;
+  };
 }) {
   return (
     <Link
       href={item.href}
       className={cn(
-        "flex flex-1 flex-col items-center gap-[3px]",
+        "relative flex flex-1 flex-col items-center gap-[3px]",
         item.active ? "text-k-accent" : "text-k-icon",
       )}
     >
       {item.icon}
       <span className="font-k-mono text-[9px]">{item.label}</span>
+      {item.notice && (
+        <>
+          <span
+            aria-hidden
+            className="bg-k-accent absolute left-1/2 top-0 ml-[9px] size-[6px] rounded-full"
+          />
+          <span className="sr-only">{item.notice}</span>
+        </>
+      )}
     </Link>
   );
 }

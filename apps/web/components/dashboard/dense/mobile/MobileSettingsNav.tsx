@@ -2,7 +2,10 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useNoticeCount } from "@/lib/hooks/useNoticeCount";
+import { useTranslation } from "@/lib/i18n/client";
 import { cn } from "@/lib/utils";
+import { Bell } from "lucide-react";
 
 import type { TSidebarItem } from "@/components/shared/sidebar/TSidebarItem";
 
@@ -28,11 +31,24 @@ import type { TSidebarItem } from "@/components/shared/sidebar/TSidebarItem";
  */
 export function MobileSettingsNav({ items }: { items: TSidebarItem[] }) {
   const pathname = usePathname();
+  const { t } = useTranslation();
+  const { count } = useNoticeCount();
   return (
     <nav
       aria-label="Settings"
       className="border-k-border bg-k-surface-2 flex gap-[7px] overflow-x-auto border-b px-[14px] py-[10px] sm:hidden"
     >
+      {/* The profile menu isn't on mobile, so the inbox is listed here */}
+      <Link
+        href="/dashboard/notifications"
+        className="border-k-border text-k-fg-muted flex flex-none items-center gap-[6px] whitespace-nowrap rounded-full border px-[12px] py-[6px] text-[12px]"
+      >
+        <Bell size={13} aria-hidden />
+        {t("notices.title")}
+        {count > 0 && (
+          <span className="font-k-mono text-k-accent text-[11px]">{count}</span>
+        )}
+      </Link>
       {items.map((item) => {
         const active = pathname === item.path;
         return (
