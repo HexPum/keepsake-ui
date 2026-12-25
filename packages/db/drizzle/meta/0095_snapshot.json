@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "c99eaf68-d96c-45a5-aabf-fb512e504f78",
+  "id": "b08780c9-9f2a-49ea-b9ed-d65770751ed5",
   "prevId": "9b929e65-76f5-4e32-81f4-e7acf57d19bf",
   "tables": {
     "account": {
@@ -2624,6 +2624,13 @@
           "name": "physicalObjects_userId_idx",
           "columns": [
             "userId"
+          ],
+          "isUnique": false
+        },
+        "physicalObjects_representativeImageAssetId_idx": {
+          "name": "physicalObjects_representativeImageAssetId_idx",
+          "columns": [
+            "representativeImageAssetId"
           ],
           "isUnique": false
         }

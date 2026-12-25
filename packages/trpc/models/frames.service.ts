@@ -1,7 +1,6 @@
 import { TRPCError } from "@trpc/server";
 
 import type { DB } from "@karakeep/db";
-import { AssetTypes } from "@karakeep/db/schema";
 import {
   AIProviderConfigService,
   EmbeddingsQueue,
@@ -17,8 +16,13 @@ import type { ZCursor } from "@karakeep/shared/types/pagination";
 
 import type { Actor } from "../lib/actor";
 import { actorUserId } from "../lib/actor";
-import { FramesRepo } from "./frames.repo";
+import { FramesRepo, isUsableImage } from "./frames.repo";
 import type { PhysicalObjectUserValues } from "./frames.repo";
+
+// Claimed in one statement; also the most that a crash can leave pending
+const SCAN_BATCH_SIZE = 100;
+// Enqueueing blocks, so other requests get a turn this often
+const SCAN_YIELD_EVERY = 10;
 
 // These all assume that the caller's ownership of the File has been checked.
 export class FramesService {
@@ -116,11 +120,17 @@ export class FramesService {
       input.representativeImageAssetId !== before.chosenImageAssetId;
     if (
       (needsFirstProfile || hasNewImage) &&
-      before.status !== "pending" &&
+      // A row that has been pending for too long has lost its job
+      (before.status !== "pending" || !!before.isStalePending) &&
       serverConfig.inference.enableObjectDetection
     ) {
       await this.repo.setStatus(bookmarkId, "pending");
-      await this.enqueueDetection(bookmarkId, userId, QueuePriority.Default);
+      try {
+        await this.enqueueDetection(bookmarkId, userId, QueuePriority.Default);
+      } catch (e) {
+        await this.repo.markFailed([bookmarkId]);
+        throw e;
+      }
     }
 
     return await this.get(bookmarkId);
@@ -139,15 +149,27 @@ export class FramesService {
       });
     }
     const userId = actorUserId(actor);
+    const unscanned = await this.repo.getUnscanned(userId);
     let enqueued = 0;
-    // Files are claimed one at a time, right before being enqueued, so that a
-    // failure midway cannot leave unqueued Files stuck as pending.
-    for (const bookmarkId of await this.repo.getUnscanned(userId)) {
-      if (!(await this.repo.claimForScan(bookmarkId, userId))) {
-        continue;
+    // Files are claimed in small batches, right before being enqueued, and the
+    // unqueued rest of a batch is released on failure, so that none of them is
+    // left stuck as pending.
+    for (let i = 0; i < unscanned.length; i += SCAN_BATCH_SIZE) {
+      const claimed = await this.repo.claimForScan(
+        unscanned.slice(i, i + SCAN_BATCH_SIZE),
+        userId,
+      );
+      for (const [index, bookmarkId] of claimed.entries()) {
+        try {
+          await this.enqueueDetection(bookmarkId, userId, QueuePriority.Low);
+        } catch (e) {
+          await this.repo.markFailed(claimed.slice(index));
+          throw e;
+        }
+        if (++enqueued % SCAN_YIELD_EVERY === 0) {
+          await new Promise((resolve) => setImmediate(resolve));
+        }
       }
-      await this.enqueueDetection(bookmarkId, userId, QueuePriority.Low);
-      enqueued++;
     }
     return { enqueued };
   }
@@ -170,10 +192,7 @@ export class FramesService {
       !asset ||
       asset.userId !== userId ||
       asset.bookmarkId !== bookmarkId ||
-      !asset.contentType?.startsWith("image/") ||
-      // A page screenshot is never a Representative Image
-      asset.assetType === AssetTypes.LINK_SCREENSHOT ||
-      asset.assetType === AssetTypes.ASSET_SCREENSHOT
+      !isUsableImage(asset)
     ) {
       throw new TRPCError({
         code: "BAD_REQUEST",
@@ -191,21 +210,16 @@ export class FramesService {
     );
   }
 
-  /** Expects the row to already be pending, and marks it failed on error. */
+  /** Expects the row to already be pending. */
   private async enqueueDetection(
     bookmarkId: string,
     userId: string,
     priority: QueuePriority,
   ) {
-    try {
-      await OpenAIQueue.enqueue(
-        { bookmarkId, type: "object" },
-        { priority, groupId: userId },
-      );
-    } catch (e) {
-      await this.repo.setStatus(bookmarkId, "failure");
-      throw e;
-    }
+    await OpenAIQueue.enqueue(
+      { bookmarkId, type: "object" },
+      { priority, groupId: userId },
+    );
   }
 
   private async reindex(

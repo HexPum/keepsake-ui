@@ -2,6 +2,10 @@ import { eq } from "drizzle-orm";
 
 import { db, KarakeepDBTransaction } from "@karakeep/db";
 import { assets, AssetTypes, bookmarks } from "@karakeep/db/schema";
+import {
+  moveChosenImage,
+  resetImageVerdict,
+} from "@karakeep/trpc/models/frames.repo";
 
 type DBAssetType = typeof assets.$inferInsert;
 export async function updateAsset(
@@ -9,11 +13,30 @@ export async function updateAsset(
   newAsset: DBAssetType,
   txn: KarakeepDBTransaction,
 ) {
-  if (oldAssetId) {
-    await txn.delete(assets).where(eq(assets.id, oldAssetId));
-  }
-
-  await txn.insert(assets).values(newAsset);
+  // Synchronous: an async callback would commit at its first `await`
+  txn.transaction((tx) => {
+    const old = oldAssetId
+      ? tx.select().from(assets).where(eq(assets.id, oldAssetId)).get()
+      : undefined;
+    tx.insert(assets).values(newAsset).run();
+    if (oldAssetId) {
+      // Before the delete, whose "set null" would drop the person's choice
+      if (newAsset.bookmarkId && old?.assetType === newAsset.assetType) {
+        moveChosenImage(tx, newAsset.bookmarkId, oldAssetId, newAsset.id);
+      }
+      tx.delete(assets).where(eq(assets.id, oldAssetId)).run();
+    }
+    // The same size and type is taken to be the same image, downloaded again
+    const sameImage =
+      old?.size === newAsset.size && old?.contentType === newAsset.contentType;
+    if (
+      newAsset.bookmarkId &&
+      newAsset.assetType === AssetTypes.LINK_BANNER_IMAGE &&
+      !sameImage
+    ) {
+      resetImageVerdict(tx, newAsset.bookmarkId);
+    }
+  });
 }
 
 export async function getBookmarkDetails(bookmarkId: string) {

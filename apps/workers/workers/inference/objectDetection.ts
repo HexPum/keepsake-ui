@@ -136,6 +136,11 @@ function isHttpUrl(url: string): boolean {
   }
 }
 
+/**
+ * Marks the File as pending, which is what tells the web client to wait for the
+ * result, then enqueues the job. Never throws because of the queue: the follow-up
+ * work of a crawl does not depend on it.
+ */
 export async function enqueueObjectDetection(
   bookmarkId: string,
   opts: EnqueueOptions,
@@ -143,7 +148,18 @@ export async function enqueueObjectDetection(
   if (!serverConfig.inference.enableObjectDetection) {
     return;
   }
-  await OpenAIQueue.enqueue({ bookmarkId, type: "object" }, opts);
+  // Writes the status alone: any verdict, image and Shop URL stay as they are
+  if (!(await upsertStatus(bookmarkId, "pending"))) {
+    return;
+  }
+  try {
+    await OpenAIQueue.enqueue({ bookmarkId, type: "object" }, opts);
+  } catch (e) {
+    logger.error(
+      `[inference] Failed to enqueue object detection for bookmark "${bookmarkId}": ${e}`,
+    );
+    await upsertStatus(bookmarkId, "failure");
+  }
 }
 
 /**
@@ -162,14 +178,20 @@ export async function markObjectDetectionUnavailable(bookmarkId: string) {
     );
 }
 
-/** Writes the status alone, leaving any verdict and profile as they are. */
-async function upsertStatus(bookmarkId: string, status: "failure" | "skipped") {
+/**
+ * Writes the status alone, leaving any verdict and profile as they are. Returns
+ * false if there is no such File.
+ */
+async function upsertStatus(
+  bookmarkId: string,
+  status: "pending" | "failure" | "skipped",
+) {
   const bookmark = await db.query.bookmarks.findFirst({
     where: eq(bookmarks.id, bookmarkId),
     columns: { userId: true },
   });
   if (!bookmark) {
-    return;
+    return false;
   }
   await db
     .insert(physicalObjects)
@@ -178,30 +200,15 @@ async function upsertStatus(bookmarkId: string, status: "failure" | "skipped") {
       target: physicalObjects.bookmarkId,
       set: { status, modifiedAt: new Date() },
     });
+  return true;
 }
 
 /**
- * Called once the queue is done with a job. `runObjectDetection` writes its own
- * status, so for anything but a failure this only makes sure that the row is
- * not left `pending`.
+ * Called once the queue has given up on a job. A job that completes has written
+ * its own status, and may since have queued a follow-up, which is pending.
  */
-export async function markObjectDetectionStatus(
-  bookmarkId: string,
-  status: "success" | "failure" | "skipped",
-) {
-  if (status === "failure") {
-    await upsertStatus(bookmarkId, status);
-    return;
-  }
-  await db
-    .update(physicalObjects)
-    .set({ status })
-    .where(
-      and(
-        eq(physicalObjects.bookmarkId, bookmarkId),
-        eq(physicalObjects.status, "pending"),
-      ),
-    );
+export async function markObjectDetectionFailed(bookmarkId: string) {
+  await upsertStatus(bookmarkId, "failure");
 }
 
 async function fetchBookmark(bookmarkId: string) {
@@ -356,6 +363,7 @@ Content: ${content}`,
   const stillExists = await db.query.bookmarks.findFirst({
     where: eq(bookmarks.id, bookmarkId),
     columns: { id: true },
+    with: { link: { columns: { url: true } } },
   });
   if (!stillExists) {
     return "skipped";
@@ -370,7 +378,10 @@ Content: ${content}`,
   // Only the automatic image is judged. Without a Physical Object there is
   // nothing for it to show, and a `false` would hide the image should the
   // person mark the File as an object after all.
-  const judgedAutomaticImage = !!visionImage && !image?.isChosen;
+  const replacedMeanwhile =
+    !latestImage?.isChosen && latestImage?.assetId !== image?.assetId;
+  const judgedAutomaticImage =
+    !!visionImage && !image?.isChosen && !replacedMeanwhile;
   const imageShowsObject = result.isPhysicalObject
     ? result.imageShowsObject
     : null;
@@ -390,7 +401,11 @@ Content: ${content}`,
       ? {
           detected: result.isPhysicalObject,
           detectedShopUrl:
-            result.isShopPage && bookmark.link && isHttpUrl(bookmark.link.url)
+            result.isShopPage &&
+            bookmark.link &&
+            // Not if the URL was changed while the model was working
+            bookmark.link.url === stillExists.link?.url &&
+            isHttpUrl(bookmark.link.url)
               ? bookmark.link.url
               : null,
         }

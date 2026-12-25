@@ -14,6 +14,7 @@ import {
   tagsOnBookmarks,
   userReadingProgress,
   users,
+  physicalObjects,
 } from "@karakeep/db/schema";
 import {
   addLogFields,
@@ -90,6 +91,7 @@ import { getBookmarkIdsFromMatcher } from "../lib/search";
 import { reciprocalRankFusion } from "../lib/searchRanking";
 import { Asset } from "../models/assets";
 import { BareBookmark, Bookmark } from "../models/bookmarks";
+import { keepModifiedAt } from "../models/frames.repo";
 import { NoticesRepo } from "../models/notices.repo";
 import { WebhooksService } from "../models/webhooks.service";
 
@@ -615,6 +617,20 @@ export const bookmarksAppRouter = router({
         }
         if (input.dateModified !== undefined) {
           linkUpdateData.dateModified = input.dateModified;
+        }
+
+        // The shop page that was detected is the old URL
+        if (linkUpdateData.url) {
+          const [link] = await tx
+            .select({ url: bookmarkLinks.url })
+            .from(bookmarkLinks)
+            .where(eq(bookmarkLinks.id, input.bookmarkId));
+          if (link && link.url !== linkUpdateData.url) {
+            await tx
+              .update(physicalObjects)
+              .set({ detectedShopUrl: null, modifiedAt: keepModifiedAt })
+              .where(eq(physicalObjects.bookmarkId, input.bookmarkId));
+          }
         }
 
         if (Object.keys(linkUpdateData).length > 0) {

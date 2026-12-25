@@ -461,7 +461,13 @@ export const physicalObjects = sqliteTable(
     createdAt: createdAtField(),
     modifiedAt: modifiedAtField(),
   },
-  (tb) => [index("physicalObjects_userId_idx").on(tb.userId)],
+  (tb) => [
+    index("physicalObjects_userId_idx").on(tb.userId),
+    // Otherwise every asset delete scans the table to apply the "set null"
+    index("physicalObjects_representativeImageAssetId_idx").on(
+      tb.representativeImageAssetId,
+    ),
+  ],
 );
 
 export const dismissedNotices = sqliteTable(

@@ -2,7 +2,7 @@ import { TRPCError } from "@trpc/server";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { assets } from "@karakeep/db/schema";
+import { assets, AssetTypes } from "@karakeep/db/schema";
 import { deleteAsset } from "@karakeep/shared/assetdb";
 import serverConfig from "@karakeep/shared/config";
 import { createSignedToken } from "@karakeep/shared/signedTokens";
@@ -18,6 +18,11 @@ import {
   mapSchemaAssetTypeToDB,
 } from "../lib/attachments";
 import { BareBookmark } from "./bookmarks";
+import {
+  isUsableImage,
+  moveChosenImage,
+  resetImageVerdict,
+} from "./frames.repo";
 
 export class Asset {
   constructor(
@@ -112,6 +117,9 @@ export class Asset {
       })
       .where(and(eq(assets.id, input.asset.id), eq(assets.userId, ctx.user.id)))
       .returning();
+    if (updatedAsset.assetType === AssetTypes.LINK_BANNER_IMAGE) {
+      resetImageVerdict(ctx.db, input.bookmarkId);
+    }
 
     return {
       id: updatedAsset.id,
@@ -147,15 +155,39 @@ export class Asset {
       });
     }
 
-    await ctx.db.transaction(async (tx) => {
-      await tx.delete(assets).where(eq(assets.id, input.oldAssetId));
-      await tx
-        .update(assets)
-        .set({
-          bookmarkId: input.bookmarkId,
-          assetType: oldAsset.asset.assetType,
+    const { assetType, size, contentType, bookmarkId } = oldAsset.asset;
+    // Synchronous: an async callback would commit at its first `await`
+    ctx.db.transaction((tx) => {
+      tx.update(assets)
+        .set({ bookmarkId: input.bookmarkId, assetType })
+        .where(eq(assets.id, input.newAssetId))
+        .run();
+      // Before the delete, whose "set null" would drop the person's choice
+      if (
+        isUsableImage({
+          assetType,
+          contentType: newAsset.asset.contentType,
         })
-        .where(eq(assets.id, input.newAssetId));
+      ) {
+        moveChosenImage(
+          tx,
+          input.bookmarkId,
+          input.oldAssetId,
+          input.newAssetId,
+        );
+      }
+      tx.delete(assets).where(eq(assets.id, input.oldAssetId)).run();
+
+      const sameImage =
+        size === newAsset.asset.size &&
+        contentType === newAsset.asset.contentType;
+      if (assetType === AssetTypes.LINK_BANNER_IMAGE && !sameImage) {
+        for (const id of new Set([input.bookmarkId, bookmarkId])) {
+          if (id) {
+            resetImageVerdict(tx, id);
+          }
+        }
+      }
     });
 
     await deleteAsset({
@@ -195,6 +227,9 @@ export class Asset {
       );
     if (result.changes == 0) {
       throw new TRPCError({ code: "NOT_FOUND" });
+    }
+    if (asset.asset.assetType === AssetTypes.LINK_BANNER_IMAGE) {
+      resetImageVerdict(ctx.db, input.bookmarkId);
     }
     await deleteAsset({ userId: ctx.user.id, assetId: input.assetId }).catch(
       () => ({}),

@@ -310,7 +310,8 @@ describe("a successful run", () => {
     await runJob("a");
 
     expect(await row("a")).toMatchObject({
-      status: "success",
+      // Waiting for the follow-up, which onComplete must not report as done
+      status: "pending",
       detected: true,
       override: false,
       shopUrl: "https://mine.example.com",
@@ -322,6 +323,13 @@ describe("a successful run", () => {
       { bookmarkId: "a", type: "object" },
       { priority: 7, groupId: USER },
     );
+
+    mocks.inferFromImage.mockResolvedValue(answer());
+    await runJob("a");
+    expect(await row("a")).toMatchObject({
+      status: "success",
+      profile: PROFILE,
+    });
   });
 
   test("analyses the chosen image and leaves imageShowsObject alone", async () => {
@@ -695,16 +703,91 @@ describe("the prompt", () => {
 });
 
 describe("enqueueObjectDetection", () => {
-  test("enqueues only while the feature is enabled", async () => {
+  test("does nothing while the feature is disabled", async () => {
+    await addLink("a");
     serverConfig.inference.enableObjectDetection = false;
     await enqueueObjectDetection("a", { groupId: USER });
     expect(mocks.openAIEnqueue).not.toHaveBeenCalled();
+    expect(await row("a")).toBeUndefined();
+  });
 
-    serverConfig.inference.enableObjectDetection = true;
+  test("marks the File pending before the job exists", async () => {
+    await addLink("a");
+    mocks.openAIEnqueue.mockImplementation(async () => {
+      expect((await row("a"))?.status).toBe("pending");
+    });
     await enqueueObjectDetection("a", { groupId: USER });
     expect(mocks.openAIEnqueue).toHaveBeenCalledExactlyOnceWith(
       { bookmarkId: "a", type: "object" },
       { groupId: USER },
     );
+    expect((await row("a"))?.status).toBe("pending");
+  });
+
+  test("keeps the person's values and the old verdict while pending", async () => {
+    await addLink("a");
+    await addAsset("chosen", "a", AssetTypes.USER_UPLOADED);
+    const values = {
+      override: false,
+      detected: true,
+      imageShowsObject: false,
+      shopUrl: "https://mine.example.com",
+      detectedShopUrl: PAGE_URL,
+      representativeImageAssetId: "chosen",
+      profile: PROFILE,
+    };
+    await db.insert(physicalObjects).values({
+      bookmarkId: "a",
+      userId: USER,
+      status: "success",
+      modifiedAt: new Date(0),
+      ...values,
+    });
+
+    await enqueueObjectDetection("a", { groupId: USER });
+
+    const after = await row("a");
+    expect(after).toMatchObject({ status: "pending", ...values });
+    expect(after!.modifiedAt!.getTime()).toBeGreaterThan(Date.now() - 60_000);
+  });
+
+  test("marks the File failed, without throwing, if the queue is down", async () => {
+    await addLink("a");
+    mocks.openAIEnqueue.mockRejectedValueOnce(new Error("queue down"));
+    await expect(
+      enqueueObjectDetection("a", { groupId: USER }),
+    ).resolves.toBeUndefined();
+    expect((await row("a"))?.status).toBe("failure");
+  });
+
+  test("ignores a File that does not exist", async () => {
+    await enqueueObjectDetection("nope", { groupId: USER });
+    expect(mocks.openAIEnqueue).not.toHaveBeenCalled();
+  });
+});
+
+describe("changes during the model call", () => {
+  test("does not judge a banner that was replaced", async () => {
+    await addLink("a");
+    mocks.inferFromImage.mockImplementation(async () => {
+      await db.delete(assets).where(eq(assets.id, "a-banner"));
+      await addAsset("new-banner", "a", AssetTypes.LINK_BANNER_IMAGE);
+      return answer({ imageShowsObject: false });
+    });
+    await runJob("a");
+    expect((await row("a"))?.imageShowsObject).toBeNull();
+  });
+
+  test("takes no shop URL from a page whose URL was changed", async () => {
+    await addLink("a");
+    mocks.inferFromImage.mockImplementation(async () => {
+      await db
+        .update(bookmarkLinks)
+        .set({ url: "https://example.com/other" })
+        .where(eq(bookmarkLinks.id, "a"));
+      return answer();
+    });
+    await runJob("a");
+    expect((await row("a"))?.detectedShopUrl).toBeNull();
   });
 });

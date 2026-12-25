@@ -5,7 +5,7 @@ import { bookmarkLinks, physicalObjects } from "@karakeep/db/schema";
 import { BookmarkTypes } from "@karakeep/shared/types/bookmarks";
 
 import type { APICallerType, CustomTestContext, TestDB } from "../testUtils";
-import { defaultBeforeEach } from "../testUtils";
+import { defaultBeforeEach, getApiCaller } from "../testUtils";
 
 beforeEach<CustomTestContext>(async (context) => {
   vi.clearAllMocks();
@@ -138,6 +138,33 @@ describe("Notification Inbox", () => {
     await api.bookmarks.recrawlBookmark({ bookmarkId: id });
     // Only the crawl dismissal is reset
     expect(await kinds(api)).toEqual(["failed_crawl", "missing_shop_url"]);
+  });
+
+  test<CustomTestContext>("admin recrawls report failures again", async ({
+    apiCallers,
+    db,
+  }) => {
+    const api = apiCallers[0];
+    const admin = getApiCaller(db, "admin", "admin@test.com", "admin").admin;
+    const id = await createLink(api);
+    await failCrawl(db, id);
+    const recrawls = [
+      () => admin.adminRecrawlBookmark({ bookmarkId: id }),
+      () => admin.recrawlLinks({ crawlStatus: "failure", runInference: false }),
+      () => admin.recrawlLinks({ crawlStatus: "all", runInference: true }),
+    ];
+
+    for (const recrawl of recrawls) {
+      await api.notices.dismiss({ bookmarkId: id, kind: "failed_crawl" });
+      expect(await kinds(api)).toEqual([]);
+      await recrawl();
+      expect(await kinds(api)).toEqual(["failed_crawl"]);
+    }
+
+    // Not for Files that are not recrawled
+    await api.notices.dismiss({ bookmarkId: id, kind: "failed_crawl" });
+    await admin.recrawlLinks({ crawlStatus: "success", runInference: false });
+    expect(await kinds(api)).toEqual([]);
   });
 
   test<CustomTestContext>("dismissAll only affects the caller", async ({

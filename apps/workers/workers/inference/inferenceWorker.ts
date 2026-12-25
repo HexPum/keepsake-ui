@@ -17,7 +17,7 @@ import logger from "@karakeep/shared/logger";
 import { DequeuedJob, getQueueClient } from "@karakeep/shared/queueing";
 
 import {
-  markObjectDetectionStatus,
+  markObjectDetectionFailed,
   markObjectDetectionUnavailable,
   runObjectDetection,
 } from "./objectDetection";
@@ -49,7 +49,9 @@ async function attemptMarkStatus(
     const request = zOpenAIRequestSchema.parse(jobData);
     // Object detection has its own table: it never touches the File's row.
     if (request.type === "object") {
-      await markObjectDetectionStatus(request.bookmarkId, status);
+      if (status === "failure") {
+        await markObjectDetectionFailed(request.bookmarkId);
+      }
       return;
     }
     await db

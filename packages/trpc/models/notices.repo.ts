@@ -23,8 +23,6 @@ import {
   representativeImageSql,
 } from "./frames.repo";
 
-const DISMISS_BATCH_SIZE = 500;
-
 export class NoticesRepo {
   constructor(private db: DB) {}
 
@@ -142,25 +140,32 @@ export class NoticesRepo {
 
   async dismiss(
     userId: string,
-    notices: { bookmarkId: string; kind: ZNoticeKind }[],
+    notice: { bookmarkId: string; kind: ZNoticeKind },
   ): Promise<void> {
-    for (let i = 0; i < notices.length; i += DISMISS_BATCH_SIZE) {
-      await this.db
-        .insert(dismissedNotices)
-        .values(
-          notices
-            .slice(i, i + DISMISS_BATCH_SIZE)
-            .map(({ bookmarkId, kind }) => ({ userId, bookmarkId, kind })),
-        )
-        .onConflictDoNothing();
-    }
+    await this.db
+      .insert(dismissedNotices)
+      .values({ userId, ...notice })
+      .onConflictDoNothing();
   }
 
+  /** One statement, so that no notice has to be read out first. */
   async dismissAll(userId: string): Promise<void> {
-    await this.dismiss(
-      userId,
-      await this.db.select().from(this.openNotices(userId)),
-    );
+    const notices = this.openNotices(userId);
+    await this.db
+      .insert(dismissedNotices)
+      .select(
+        this.db
+          .select({
+            userId: sql<string>`${userId}`.as("userId"),
+            bookmarkId: notices.bookmarkId,
+            kind: notices.kind,
+            createdAt: sql<Date>`unixepoch()`.as("createdAt"),
+          })
+          .from(notices)
+          // SQLite needs a WHERE to parse ON CONFLICT after a SELECT
+          .where(sql`true`),
+      )
+      .onConflictDoNothing();
   }
 
   async clearDismissal(bookmarkId: string, kind: ZNoticeKind): Promise<void> {

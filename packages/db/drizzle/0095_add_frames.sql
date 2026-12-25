@@ -27,4 +27,5 @@ CREATE TABLE `physicalObjects` (
 	FOREIGN KEY (`representativeImageAssetId`) REFERENCES `assets`(`id`) ON UPDATE no action ON DELETE set null
 );
 --> statement-breakpoint
-CREATE INDEX `physicalObjects_userId_idx` ON `physicalObjects` (`userId`);
+CREATE INDEX `physicalObjects_userId_idx` ON `physicalObjects` (`userId`);--> statement-breakpoint
+CREATE INDEX `physicalObjects_representativeImageAssetId_idx` ON `physicalObjects` (`representativeImageAssetId`);

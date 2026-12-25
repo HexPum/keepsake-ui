@@ -33,6 +33,8 @@ way of looking at the same Files, not a separate collection.
 
    2 to 4 are "automatic" and are skipped if the model said the image does not
    show the object (`imageShowsObject === false`). A page screenshot is never one.
+   A choice follows its image: when the crawler or `replaceAsset` replaces the
+   chosen asset with another usable image, the new one is chosen.
 7. Shop URL: the person's value wins. Otherwise the File's own URL if the model
    says that page is a shop page for the object. The model never invents a URL.
 8. Notification Inbox lists, for non-archived Files: Physical Objects with no
@@ -70,6 +72,19 @@ New tables only; upstream tables stay untouched so fork syncs stay cheap.
 Effective verdict: `COALESCE(override, detected, false)`.
 Effective Shop URL: `shopUrl ?? detectedShopUrl`.
 
+`physicalObjects` is indexed on `userId` and on `representativeImageAssetId`
+(every asset delete looks the latter up).
+
+Queries that look assets up by bookmark and user must force
+`assets_bookmarkId_idx`: nothing runs ANALYZE, and SQLite then picks the user
+index, which makes per-File subqueries quadratic.
+
+A `pending` row whose `modifiedAt` is older than 24 hours has lost its job. Only
+a write that queues a new job refreshes `modifiedAt` of a pending row.
+
+Writes that must be atomic use a synchronous transaction callback: an async one
+commits at its first `await`.
+
 `dismissedNotices`: `userId` FK cascade, `bookmarkId` FK cascade, `kind` enum
 `missing_image` `missing_shop_url` `failed_crawl`, `createdAt`;
 PK (`bookmarkId`, `kind`), index on `userId`.
@@ -105,18 +120,27 @@ the `highlights` split. All rules are enforced **in SQL before pagination**.
   - the asset must belong to the caller **and** be attached to this File **and** have an `image/*` content type, else BAD_REQUEST
   - marking a link or image File as an object with no profile enqueues an `object` job
 - `stats()` to `{frames, total, unscanned, pending}`: `frames` is what Frames shows,
-  the rest counts own non-archived link and image Files
+  the rest counts own non-archived link and image Files. A stale pending row counts
+  as `unscanned`, not as `pending`
 - supplying a new image for an object also enqueues an `object` job, so that its
   profile exists
-- `scanLibrary()` to `{enqueued}`: own non-archived link/image Files with no row or `failure`; inserts `pending` rows; low priority; idempotent while pending. When object detection is unavailable: PRECONDITION_FAILED, and no rows are written.
+- neither enqueues while a job is pending, unless that row is stale (section 3)
+- `scanLibrary()` to `{enqueued}`: own non-archived link/image Files with no row,
+  `failure` or a stale `pending`; inserts `pending` rows; low priority;
+  idempotent while pending. Claims 100 Files at a time and yields to the event
+  loop while enqueueing; if enqueueing fails, the unqueued Files of the batch
+  become `failure`. When object detection is unavailable: PRECONDITION_FAILED,
+  and no rows are written.
 
 `notices`
 - `list({cursor?, limit = 30})` to `{notices, nextCursor}`; `count()` to `{count}`
 - `dismiss({bookmarkId, kind})`; `dismissAll()`
 
 Mutations check ownership. Changing the verdict, or anything else that alters
-search text, triggers a reindex. `recrawlBookmark` clears that File's
-`failed_crawl` dismissal so a new failure is reported again.
+search text, triggers a reindex. Every recrawl (`recrawlBookmark`,
+`admin.adminRecrawlBookmark`, `admin.recrawlLinks`) clears the `failed_crawl`
+dismissal of the Files concerned, so that a new failure is reported again.
+`updateBookmark` with a different URL clears `detectedShopUrl`, never `shopUrl`.
 
 ## 6. Workers
 
@@ -133,11 +157,22 @@ search text, triggers a reindex. `recrawlBookmark` clears that File's
   File's own URL, set from a boolean `isShopPage`.
 - `imageShowsObject` judges the automatic image only: a run that looked at a chosen
   image leaves it alone.
+- It is a verdict about one image, so it is reset to null when the automatic
+  image changes: banner replaced (crawler, `replaceAsset`; kept if size and
+  content type are unchanged), attached or detached; external `imageUrl` changed
+  while there is no banner; link turned into an image File. A run whose automatic
+  image was replaced during the model call does not write it.
+- Every enqueue from a worker goes through one helper, which first upserts the
+  row to `pending` (status only, so an older verdict stays effective), so that the
+  web client can show progress. If enqueueing throws, the row becomes `failure`
+  and the crawl or preprocessing carries on.
 - With the feature off or no provider, the job creates no row and turns an
   existing `pending` row into `failure`, so that a later scan picks it up.
 - Upsert must not touch `override`, `shopUrl` or `representativeImageAssetId`.
 - `attemptMarkStatus` handles `object` on `physicalObjects.status` and must never
-  touch tagging or summarisation status. `skipped` does not erase an old verdict.
+  touch tagging or summarisation status. It only records `failure`: a job that
+  completes writes its own status, and may have queued a follow-up that is
+  `pending`. `skipped` does not erase an old verdict.
 - After success: `triggerSearchReindex`, and if embeddings are on, re-embed with
   `runTaggingOnComplete: false`. No job loops.
 - Enqueue from the post-crawl step (respecting `runInference`) and from asset

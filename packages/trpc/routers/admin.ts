@@ -10,6 +10,7 @@ import {
   bookmarks,
   subscriptions,
   users,
+  dismissedNotices,
 } from "@karakeep/db/schema";
 import {
   AdminMaintenanceQueue,
@@ -51,6 +52,7 @@ import { getVectorStoreClient } from "@karakeep/shared/vectorStore";
 import { generatePasswordSalt, hashPassword } from "../auth";
 import { createAdminScopedProcedure, router } from "../index";
 import { Bookmark } from "../models/bookmarks";
+import { NoticesRepo } from "../models/notices.repo";
 import { User } from "../models/users";
 import { syncStripeDataToDatabase } from "./subscriptions";
 
@@ -278,7 +280,7 @@ export const adminAppRouter = router({
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      const bookmarkIds = await ctx.db
+      const selected = ctx.db
         .select({ id: bookmarkLinks.id })
         .from(bookmarkLinks)
         .innerJoin(bookmarks, eq(bookmarkLinks.id, bookmarks.id))
@@ -288,6 +290,17 @@ export const adminAppRouter = router({
               ? undefined
               : eq(bookmarkLinks.crawlStatus, input.crawlStatus),
             modifiedWithin(input.modifiedWithinSeconds),
+          ),
+        );
+      const bookmarkIds = await selected;
+
+      // So that failures of these new attempts are reported again
+      await ctx.db
+        .delete(dismissedNotices)
+        .where(
+          and(
+            eq(dismissedNotices.kind, "failed_crawl"),
+            inArray(dismissedNotices.bookmarkId, selected),
           ),
         );
 
@@ -869,6 +882,11 @@ export const adminAppRouter = router({
       }
 
       const payload = { bookmarkId: input.bookmarkId };
+      // So that a failure of this new attempt is reported again.
+      await new NoticesRepo(ctx.db).clearDismissal(
+        input.bookmarkId,
+        "failed_crawl",
+      );
       await LowPriorityCrawlerQueue.enqueue(payload, {
         priority: QueuePriority.Low,
         groupId: "admin",

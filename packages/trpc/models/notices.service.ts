@@ -29,7 +29,7 @@ export class NoticesService {
     actor: Actor,
     notice: { bookmarkId: string; kind: ZNoticeKind },
   ): Promise<void> {
-    await this.repo.dismiss(actorUserId(actor), [notice]);
+    await this.repo.dismiss(actorUserId(actor), notice);
   }
 
   async dismissAll(actor: Actor): Promise<void> {

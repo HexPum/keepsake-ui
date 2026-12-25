@@ -5,6 +5,7 @@ import {
   assets,
   AssetTypes,
   bookmarkLinks,
+  bookmarks,
   physicalObjects,
 } from "@karakeep/db/schema";
 import { AIProviderConfigService } from "@karakeep/shared-server";
@@ -696,6 +697,233 @@ describe("Frames: supplying an image", () => {
       representativeImageAssetId: "chosen",
     });
     expect(objectJobs()).toHaveLength(before);
+  });
+});
+
+describe("Frames: replaced images and URLs", () => {
+  async function row(db: TestDB) {
+    return (await db.query.physicalObjects.findFirst())!;
+  }
+
+  async function createLinkWithBanner(db: TestDB, api: APICallerType) {
+    const id = await createLink(api);
+    await addAsset(db, api, "banner", {
+      bookmarkId: id,
+      assetType: AssetTypes.LINK_BANNER_IMAGE,
+    });
+    return id;
+  }
+
+  test<CustomTestContext>("replaceAsset moves the chosen image", async ({
+    apiCallers,
+    db,
+  }) => {
+    const api = apiCallers[0];
+    const id = await createLinkWithBanner(db, api);
+    await detect(db, api, id);
+    await api.frames.update({
+      bookmarkId: id,
+      representativeImageAssetId: "banner",
+    });
+    await addAsset(db, api, "new");
+
+    await api.assets.replaceAsset({
+      bookmarkId: id,
+      oldAssetId: "banner",
+      newAssetId: "new",
+    });
+
+    expect((await row(db)).representativeImageAssetId).toBe("new");
+    expect(await api.frames.get({ bookmarkId: id })).toMatchObject({
+      imageAssetId: "new",
+      hasChosenImage: true,
+    });
+  });
+
+  test<CustomTestContext>("an unusable replacement falls back to automatic", async ({
+    apiCallers,
+    db,
+  }) => {
+    const api = apiCallers[0];
+    const id = await createLinkWithBanner(db, api);
+    await addAsset(db, api, "chosen", {
+      bookmarkId: id,
+      assetType: AssetTypes.LINK_BANNER_IMAGE,
+    });
+    await detect(db, api, id, { representativeImageAssetId: "chosen" });
+    await addAsset(db, api, "new", { contentType: "application/pdf" });
+
+    await api.assets.replaceAsset({
+      bookmarkId: id,
+      oldAssetId: "chosen",
+      newAssetId: "new",
+    });
+
+    expect((await row(db)).representativeImageAssetId).toBeNull();
+  });
+
+  test<CustomTestContext>("a new banner is judged anew", async ({
+    apiCallers,
+    db,
+  }) => {
+    const api = apiCallers[0];
+    const id = await createLinkWithBanner(db, api);
+    await detect(db, api, id, { imageShowsObject: false });
+    expect(await frameIds(api)).toEqual([]);
+
+    await addAsset(db, api, "new", { contentType: "image/jpeg" });
+    await api.assets.replaceAsset({
+      bookmarkId: id,
+      oldAssetId: "banner",
+      newAssetId: "new",
+    });
+    expect((await row(db)).imageShowsObject).toBeNull();
+    expect(await frameIds(api)).toEqual([id]);
+
+    // Detaching and attaching change the automatic image too
+    await detect(db, api, id, { imageShowsObject: false });
+    await api.assets.detachAsset({ bookmarkId: id, assetId: "new" });
+    expect((await row(db)).imageShowsObject).toBeNull();
+
+    await detect(db, api, id, { imageShowsObject: false });
+    await addAsset(db, api, "attached");
+    await api.assets.attachAsset({
+      bookmarkId: id,
+      asset: { id: "attached", assetType: "bannerImage" },
+    });
+    expect((await row(db)).imageShowsObject).toBeNull();
+  });
+
+  test<CustomTestContext>("a changed URL drops the detected Shop URL only", async ({
+    apiCallers,
+    db,
+  }) => {
+    const api = apiCallers[0];
+    const url = "https://shop.example.com/cap";
+    const id = await createLink(api, url);
+    await detect(db, api, id, {
+      detectedShopUrl: url,
+      shopUrl: "https://shop.example.com/mine",
+    });
+
+    await api.bookmarks.updateBookmark({ bookmarkId: id, url });
+    expect((await row(db)).detectedShopUrl).toBe(url);
+
+    await api.bookmarks.updateBookmark({
+      bookmarkId: id,
+      url: "https://example.com/other",
+    });
+    expect(await row(db)).toMatchObject({
+      detectedShopUrl: null,
+      shopUrl: "https://shop.example.com/mine",
+    });
+  });
+});
+
+describe("Frames: a lost job", () => {
+  const longAgo = () => new Date(Date.now() - 25 * 60 * 60 * 1000);
+
+  test<CustomTestContext>("counts as unscanned and is scanned again", async ({
+    apiCallers,
+    db,
+  }) => {
+    const api = apiCallers[0];
+    await enableInference(db);
+    const lost = await createLink(api);
+    const waiting = await createLink(api, "https://example.com/waiting");
+    await detect(db, api, lost, { status: "pending", modifiedAt: longAgo() });
+    await detect(db, api, waiting, { status: "pending" });
+
+    expect(await api.frames.stats()).toMatchObject({
+      unscanned: 1,
+      pending: 1,
+    });
+    expect(await api.frames.scanLibrary()).toEqual({ enqueued: 1 });
+    expect(objectJobs()).toEqual([lost]);
+    expect(await api.frames.stats()).toMatchObject({
+      unscanned: 0,
+      pending: 2,
+    });
+  });
+
+  test<CustomTestContext>("does not stop update from enqueueing", async ({
+    apiCallers,
+    db,
+  }) => {
+    const api = apiCallers[0];
+    const id = await createLink(api);
+    await detect(db, api, id, {
+      status: "pending",
+      detected: false,
+      modifiedAt: longAgo(),
+    });
+
+    await api.frames.update({ bookmarkId: id, isPhysicalObject: true });
+
+    expect(objectJobs()).toEqual([id]);
+    expect((await api.frames.stats()).pending).toBe(1);
+  });
+
+  test<CustomTestContext>("is not revived by an edit", async ({
+    apiCallers,
+    db,
+  }) => {
+    const api = apiCallers[0];
+    const id = await createLink(api);
+    await detect(db, api, id, { status: "pending", modifiedAt: longAgo() });
+
+    await api.frames.update({
+      bookmarkId: id,
+      shopUrl: "https://shop.example.com",
+    });
+    await api.bookmarks.updateBookmark({
+      bookmarkId: id,
+      url: "https://example.com/other",
+    });
+
+    expect(await api.frames.stats()).toMatchObject({
+      unscanned: 1,
+      pending: 0,
+    });
+  });
+});
+
+describe("Frames: scanning a large library", () => {
+  test<CustomTestContext>("claims in batches, lets others run, and releases the unqueued", async ({
+    apiCallers,
+    db,
+  }) => {
+    const api = apiCallers[0];
+    await enableInference(db);
+    const { id: userId } = await api.users.whoami();
+    const ids = Array.from({ length: 250 }, (_, i) => `file${i}`);
+    await db
+      .insert(bookmarks)
+      .values(
+        ids.map((id) => ({ id, userId, type: BookmarkTypes.LINK as const })),
+      );
+
+    let ran = false;
+    let ranDuringScan = false;
+    let calls = 0;
+    getTestQueueMocks().openAIEnqueue.mockImplementation(async () => {
+      if (calls++ === 0) {
+        setImmediate(() => (ran = true));
+      }
+      ranDuringScan ||= ran;
+      if (calls === 150) {
+        throw new Error("queue down");
+      }
+    });
+
+    await expect(api.frames.scanLibrary()).rejects.toThrow("queue down");
+    expect(ranDuringScan).toBe(true);
+    expect(await api.frames.stats()).toMatchObject({
+      unscanned: 101,
+      pending: 149,
+    });
+    expect(await api.frames.scanLibrary()).toEqual({ enqueued: 101 });
+    getTestQueueMocks().openAIEnqueue.mockReset();
   });
 });
 

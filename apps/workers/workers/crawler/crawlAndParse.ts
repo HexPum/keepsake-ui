@@ -35,6 +35,7 @@ import serverConfig from "@karakeep/shared/config";
 import logger from "@karakeep/shared/logger";
 import { BookmarkTypes } from "@karakeep/shared/types/bookmarks";
 import type { ZReaderViewReason } from "@karakeep/shared/types/bookmarks";
+import { resetImageVerdict } from "@karakeep/trpc/models/frames.repo";
 
 import type { ParseSubprocessOutput } from "../utils/parseHtmlSubprocessIpc";
 import {
@@ -134,6 +135,8 @@ export async function handleAsAssetBookmark(
           .where(eq(bookmarks.id, bookmarkId));
         await trx.delete(bookmarkLinks).where(eq(bookmarkLinks.id, bookmarkId));
       });
+      // The automatic image of an image File is the file itself
+      resetImageVerdict(db, bookmarkId);
       await AssetPreprocessingQueue.enqueue(
         {
           bookmarkId,
@@ -332,13 +335,19 @@ export async function crawlAndParseUrl(
       // Phase 1: Write metadata immediately for fast user feedback.
       // Content and asset storage happen later and can be slow (banner
       // image download, screenshot/pdf upload, etc.).
+      // Don't store data URIs as they're not valid URLs and are usually quite large
+      const imageUrl = meta.image?.startsWith("data:") ? null : meta.image;
+      const previous = await db.query.bookmarkLinks.findFirst({
+        where: eq(bookmarkLinks.id, bookmarkId),
+        columns: { imageUrl: true },
+      });
+
       await db
         .update(bookmarkLinks)
         .set({
           title: meta.title,
           description: meta.description,
-          // Don't store data URIs as they're not valid URLs and are usually quite large
-          imageUrl: meta.image?.startsWith("data:") ? null : meta.image,
+          imageUrl,
           favicon: meta.logo,
           crawlStatusCode: statusCode,
           author: meta.author,
@@ -347,6 +356,14 @@ export async function crawlAndParseUrl(
           dateModified: parseDate(meta.dateModified),
         })
         .where(eq(bookmarkLinks.id, bookmarkId));
+      // Without a stored banner, the external image is the automatic one
+      if (
+        !oldAssets.imageAssetId &&
+        imageUrl !== undefined &&
+        imageUrl !== previous?.imageUrl
+      ) {
+        resetImageVerdict(db, bookmarkId);
+      }
 
       let readableContent = parsedReadableContent;
 

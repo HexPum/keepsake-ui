@@ -352,7 +352,7 @@ async function storeVideoTranscript(
  * (tagging/summarization/embeddings), search reindexing, video download, and
  * the "crawled" webhook.
  */
-async function enqueuePostCrawlJobs(
+export async function enqueuePostCrawlJobs(
   job: DequeuedJob<ZCrawlLinkRequest>,
   bookmarkId: string,
   userId: string,

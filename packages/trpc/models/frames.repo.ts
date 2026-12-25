@@ -6,13 +6,14 @@ import {
   eq,
   gt,
   gte,
+  inArray,
   lt,
   lte,
   or,
   sql,
 } from "drizzle-orm";
 
-import type { DB } from "@karakeep/db";
+import type { DB, KarakeepDBTransaction } from "@karakeep/db";
 import {
   assets,
   AssetTypes,
@@ -42,6 +43,67 @@ export const fileTitleSql = sql<string | null>`coalesce(
   (select ${bookmarkAssets.fileName} from ${bookmarkAssets} where ${bookmarkAssets.id} = ${bookmarks.id})
 )`;
 
+/** Whether an asset attached to a File can be its Representative Image. */
+export function isUsableImage(asset: {
+  assetType: AssetTypes;
+  contentType: string | null;
+}): boolean {
+  return (
+    !!asset.contentType?.startsWith("image/") &&
+    // A page screenshot is never a Representative Image
+    asset.assetType !== AssetTypes.LINK_SCREENSHOT &&
+    asset.assetType !== AssetTypes.ASSET_SCREENSHOT
+  );
+}
+
+// `modifiedAt` says since when a row has been pending. Writes that do not queue
+// a new job must not refresh it, or a lost job would look alive again.
+export const keepModifiedAt = sql`${physicalObjects.modifiedAt}`;
+
+const STALE_PENDING_SECONDS = 24 * 60 * 60;
+// A job that has not reported back for this long is taken to be lost
+const stalePendingSql = sql`(${physicalObjects.status} = 'pending' and coalesce(${physicalObjects.modifiedAt}, ${physicalObjects.createdAt}) < unixepoch() - ${sql.raw(String(STALE_PENDING_SECONDS))})`;
+const unscannedSql = sql`(${physicalObjects.status} is null or ${physicalObjects.status} = 'failure' or ${stalePendingSql})`;
+
+// The writes below are synchronous so that they can be part of a transaction:
+// an async transaction callback commits at its first `await`.
+type Writer = DB | KarakeepDBTransaction;
+
+/**
+ * To be called when the automatic image of a File changes: what the model said
+ * about the previous one does not apply to the new one.
+ */
+export function resetImageVerdict(db: Writer, bookmarkId: string): void {
+  db.update(physicalObjects)
+    .set({ imageShowsObject: null, modifiedAt: keepModifiedAt })
+    .where(eq(physicalObjects.bookmarkId, bookmarkId))
+    .run();
+}
+
+/**
+ * Keeps the person's choice when the chosen asset is replaced. Both assets must
+ * exist: deleting the old one first would have cleared the choice already.
+ */
+export function moveChosenImage(
+  db: Writer,
+  bookmarkId: string,
+  oldAssetId: string,
+  newAssetId: string,
+): void {
+  db.update(physicalObjects)
+    .set({
+      representativeImageAssetId: newAssetId,
+      modifiedAt: keepModifiedAt,
+    })
+    .where(
+      and(
+        eq(physicalObjects.bookmarkId, bookmarkId),
+        eq(physicalObjects.representativeImageAssetId, oldAssetId),
+      ),
+    )
+    .run();
+}
+
 /**
  * The only implementation of the Representative Image rule. At most one of
  * `assetId` and `externalUrl` is non-null. The scalar subqueries guarantee that
@@ -70,8 +132,10 @@ export function representativeImageSql(opts?: {
       and ${bookmarkAssets.assetType} = 'image'
       and ${assets.userId} = ${bookmarks.userId}
   )`;
+  // Without ANALYZE, SQLite picks the userId index here and scans all of the
+  // user's assets for every File, hence the forced index.
   const banner = sql<string | null>`(
-    select ${assets.id} from ${assets}
+    select ${assets.id} from ${assets} indexed by assets_bookmarkId_idx
     where ${assets.bookmarkId} = ${bookmarks.id}
       and ${assets.userId} = ${bookmarks.userId}
       and ${assets.assetType} = ${AssetTypes.LINK_BANNER_IMAGE}
@@ -232,6 +296,7 @@ export class FramesRepo {
           "image" | "pdf" | null
         >`(select ${bookmarkAssets.assetType} from ${bookmarkAssets} where ${bookmarkAssets.id} = ${bookmarks.id})`,
         status: physicalObjects.status,
+        isStalePending: sql<number | null>`${stalePendingSql}`,
         override: physicalObjects.override,
         detected: physicalObjects.detected,
         profile: physicalObjects.profile,
@@ -268,7 +333,10 @@ export class FramesRepo {
       .values({ status: "skipped", ...values, bookmarkId, userId })
       .onConflictDoUpdate({
         target: physicalObjects.bookmarkId,
-        set: { ...values, modifiedAt: new Date() },
+        set: {
+          ...values,
+          modifiedAt: sql`iif(${physicalObjects.status} = 'pending', ${physicalObjects.modifiedAt}, unixepoch())`,
+        },
       });
   }
 
@@ -283,20 +351,44 @@ export class FramesRepo {
   }
 
   /**
-   * Atomically marks a File that has no row, or a failed one, as pending.
-   * Returns false if there was nothing to claim.
+   * Atomically marks those Files as pending that have no row, a failed one, or
+   * one that has been pending for too long. Returns the claimed ones.
    */
-  async claimForScan(bookmarkId: string, userId: string): Promise<boolean> {
+  async claimForScan(bookmarkIds: string[], userId: string): Promise<string[]> {
+    // A File can have been deleted since it was listed
+    const existing = await this.db
+      .select({ id: bookmarks.id })
+      .from(bookmarks)
+      .where(
+        and(inArray(bookmarks.id, bookmarkIds), eq(bookmarks.userId, userId)),
+      );
+    if (existing.length === 0) {
+      return [];
+    }
     const claimed = await this.db
       .insert(physicalObjects)
-      .values({ bookmarkId, userId, status: "pending" })
+      .values(
+        existing.map(({ id }) => ({
+          bookmarkId: id,
+          userId,
+          status: "pending" as const,
+        })),
+      )
       .onConflictDoUpdate({
         target: physicalObjects.bookmarkId,
         set: { status: "pending", modifiedAt: new Date() },
-        setWhere: eq(physicalObjects.status, "failure"),
+        setWhere: sql`${physicalObjects.status} = 'failure' or ${stalePendingSql}`,
       })
       .returning({ bookmarkId: physicalObjects.bookmarkId });
-    return claimed.length > 0;
+    const claimedIds = new Set(claimed.map((c) => c.bookmarkId));
+    return bookmarkIds.filter((id) => claimedIds.has(id));
+  }
+
+  async markFailed(bookmarkIds: string[]): Promise<void> {
+    await this.db
+      .update(physicalObjects)
+      .set({ status: "failure" })
+      .where(inArray(physicalObjects.bookmarkId, bookmarkIds));
   }
 
   private visibleFrames(
@@ -324,12 +416,7 @@ export class FramesRepo {
       .select({ id: bookmarks.id })
       .from(bookmarks)
       .leftJoin(physicalObjects, eq(physicalObjects.bookmarkId, bookmarks.id))
-      .where(
-        and(
-          this.classifiableFiles(userId),
-          sql`(${physicalObjects.status} is null or ${physicalObjects.status} = 'failure')`,
-        ),
-      )
+      .where(and(this.classifiableFiles(userId), unscannedSql))
       .orderBy(desc(bookmarks.createdAt), desc(bookmarks.id));
     return results.map((r) => r.id);
   }
@@ -348,8 +435,8 @@ export class FramesRepo {
     const [result] = await this.db
       .select({
         total: count(),
-        unscanned: sql<number>`coalesce(sum(${physicalObjects.status} is null or ${physicalObjects.status} = 'failure'), 0)`,
-        pending: sql<number>`coalesce(sum(${physicalObjects.status} = 'pending'), 0)`,
+        unscanned: sql<number>`coalesce(sum(${unscannedSql}), 0)`,
+        pending: sql<number>`coalesce(sum(${physicalObjects.status} = 'pending' and not ${stalePendingSql}), 0)`,
       })
       .from(bookmarks)
       .leftJoin(physicalObjects, eq(physicalObjects.bookmarkId, bookmarks.id))

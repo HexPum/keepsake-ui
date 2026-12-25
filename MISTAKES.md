@@ -19,6 +19,13 @@ Entry template:
 **Prevention:** ...
 -->
 
+## 2026-12-25 — Frames queries were quadratic in the size of the library
+
+**What happened:** The banner subquery of the Representative Image rule took about 120 s in `countFrames`, `stats` and the notice queries with 20,000 link Files of 3 assets each. An independent tester found it.
+**Root cause:** Nothing runs ANALYZE, so SQLite chose `assets_userId_idx` over `assets_bookmarkId_idx` and scanned all of the user's assets once per File. Never measured on a large library.
+**Consequence:** Frames and the Notification Inbox would have hung for real libraries.
+**Prevention:** For correlated subqueries, check `EXPLAIN QUERY PLAN` (without ANALYZE) and pin the index where two are plausible; assert on the plan in a test (`routers/frames.queryPlan.test.ts`). Measure new list and count queries with tens of thousands of rows.
+
 ## 2026-11-17 — Search planning confused the global default with archive inclusion
 
 **What happened:** The recovered search plan initially described a separate Inbox/global navigation and later proposed that global search include archived items, with a visible “Not archived” chip. The user corrected this: Files is the current entry point; global search excludes archived items by default without a chip, and an explicit inclusion command such as `+archiviert` adds the archive. The user also specified hyphenated multiword tags and chip conversion on the following space, with two backward-delete presses to mark and remove the preceding chip.
