@@ -79,7 +79,8 @@ Queries that look assets up by bookmark and user must force
 `assets_bookmarkId_idx`: nothing runs ANALYZE, and SQLite then picks the user
 index, which makes per-File subqueries quadratic.
 
-A `pending` row whose `modifiedAt` is older than 24 hours has lost its job. Only
+A `pending` row whose `modifiedAt` is older than 24 hours has lost its job;
+`frames.get` reports it as `failure`, so clients stop waiting. Only
 a write that queues a new job refreshes `modifiedAt` of a pending row.
 
 Writes that must be atomic use a synchronous transaction callback: an async one

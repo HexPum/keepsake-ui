@@ -834,6 +834,11 @@ describe("Frames: a lost job", () => {
     await detect(db, api, lost, { status: "pending", modifiedAt: longAgo() });
     await detect(db, api, waiting, { status: "pending" });
 
+    expect((await api.frames.get({ bookmarkId: lost })).status).toBe("failure");
+    expect((await api.frames.get({ bookmarkId: waiting })).status).toBe(
+      "pending",
+    );
+
     expect(await api.frames.stats()).toMatchObject({
       unscanned: 1,
       pending: 1,

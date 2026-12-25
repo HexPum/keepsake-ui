@@ -47,7 +47,8 @@ export class FramesService {
     const state = await this.getState(bookmarkId);
     return {
       bookmarkId,
-      status: state.status,
+      // A lost job is not worth waiting for
+      status: state.isStalePending ? "failure" : state.status,
       isPhysicalObject: state.override ?? state.detected ?? false,
       isOverridden: state.override !== null,
       imageAssetId: state.imageAssetId,
